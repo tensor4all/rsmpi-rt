@@ -120,6 +120,14 @@ mod tests {
             ),
             // Neighbours of `MPI_Bcast`.
             "Ibcast" => MPI_Ibcast(std::ptr::null_mut(), 0, 0, 0, 0, std::ptr::null_mut()),
+            // Neighbours of `MPI_Allgather`.
+            "Allgatherv" => MPI_Allgatherv(
+                std::ptr::null(), 0, 0, std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), 0, 0,
+            ),
+            "Iallgather" => MPI_Iallgather(
+                std::ptr::null(), 0, 0, std::ptr::null_mut(), 0, 0, 0, std::ptr::null_mut(),
+            ),
+            "Gather" => MPI_Gather(std::ptr::null(), 0, 0, std::ptr::null_mut(), 0, 0, 0, 0),
         };
         for (name, call) in cases {
             let before = stub_hits();

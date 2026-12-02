@@ -63,18 +63,6 @@ pub unsafe fn MPI_Aint_diff(addr1: MPI_Aint, addr2: MPI_Aint) -> MPI_Aint {
     crate::stub("MPI_Aint_diff")
 }
 
-pub unsafe fn MPI_Allgather(
-    sendbuf: *const c_void,
-    sendcount: c_int,
-    sendtype: MPI_Datatype,
-    recvbuf: *mut c_void,
-    recvcount: c_int,
-    recvtype: MPI_Datatype,
-    comm: MPI_Comm,
-) -> c_int {
-    crate::stub("MPI_Allgather")
-}
-
 pub unsafe fn MPI_Allgatherv(
     sendbuf: *const c_void,
     sendcount: c_int,

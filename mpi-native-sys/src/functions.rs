@@ -173,6 +173,7 @@ thunk!(MPI_Error_string(v errorcode: c_int, v string: *mut c_char, v resultlen: 
 thunk!(MPI_Barrier(h comm) -> c_int);
 thunk!(MPI_Allreduce(v sendbuf: *const c_void, v recvbuf: *mut c_void, v count: c_int, h datatype, h op, h comm) -> c_int);
 thunk!(MPI_Bcast(v buffer: *mut c_void, v count: c_int, h datatype, v root: c_int, h comm) -> c_int);
+thunk!(MPI_Allgather(v sendbuf: *const c_void, v sendcount: c_int, h sendtype, v recvbuf: *mut c_void, v recvcount: c_int, h recvtype, h comm) -> c_int);
 thunk!(MPI_Wtime() -> c_double);
 thunk!(MPI_Wtick() -> c_double);
 
@@ -488,5 +489,14 @@ mod tests {
             MPI_Comm,
         ) -> c_int = MPI_Allreduce;
         let _: unsafe fn(*mut c_void, c_int, MPI_Datatype, c_int, MPI_Comm) -> c_int = MPI_Bcast;
+        let _: unsafe fn(
+            *const c_void,
+            c_int,
+            MPI_Datatype,
+            *mut c_void,
+            c_int,
+            MPI_Datatype,
+            MPI_Comm,
+        ) -> c_int = MPI_Allgather;
     }
 }
