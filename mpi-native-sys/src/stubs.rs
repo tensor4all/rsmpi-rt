@@ -92,20 +92,6 @@ pub unsafe fn MPI_Alltoall(
     crate::stub("MPI_Alltoall")
 }
 
-pub unsafe fn MPI_Alltoallv(
-    sendbuf: *const c_void,
-    sendcounts: *const c_int,
-    sdispls: *const c_int,
-    sendtype: MPI_Datatype,
-    recvbuf: *mut c_void,
-    recvcounts: *const c_int,
-    rdispls: *const c_int,
-    recvtype: MPI_Datatype,
-    comm: MPI_Comm,
-) -> c_int {
-    crate::stub("MPI_Alltoallv")
-}
-
 pub unsafe fn MPI_Alltoallw(
     sendbuf: *const c_void,
     sendcounts: *const c_int,

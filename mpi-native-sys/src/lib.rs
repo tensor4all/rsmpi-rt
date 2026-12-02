@@ -133,6 +133,16 @@ mod tests {
             "Improbe" => MPI_Improbe(
                 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(),
             ),
+            // Neighbours of `MPI_Alltoallv`.
+            "Alltoall" => MPI_Alltoall(std::ptr::null(), 0, 0, std::ptr::null_mut(), 0, 0, 0),
+            "Alltoallw" => MPI_Alltoallw(
+                std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(),
+                std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), 0,
+            ),
+            "Ialltoallv" => MPI_Ialltoallv(
+                std::ptr::null(), std::ptr::null(), std::ptr::null(), 0, std::ptr::null_mut(),
+                std::ptr::null(), std::ptr::null(), 0, 0, std::ptr::null_mut(),
+            ),
         };
         for (name, call) in cases {
             let before = stub_hits();
