@@ -272,6 +272,16 @@ fn immediate_probe(comm: &SimpleCommunicator) {
     let next = (rank + 1) % size;
     let previous = (rank + size - 1) % size;
     let payload = [rank as u8, 0xa5];
+
+    // Nothing sends this tag: the probe reports no message (the `flag == 0` path).
+    const UNUSED_TAG: i32 = 79;
+    assert!(
+        comm.any_process()
+            .immediate_probe_with_tag(UNUSED_TAG)
+            .is_none(),
+        "probe of a tag no one sends"
+    );
+
     comm.process_at_rank(next).send_with_tag(&payload[..], TAG);
 
     let probed = catch_unwind(AssertUnwindSafe(|| loop {

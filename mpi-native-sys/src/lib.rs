@@ -128,6 +128,11 @@ mod tests {
                 std::ptr::null(), 0, 0, std::ptr::null_mut(), 0, 0, 0, std::ptr::null_mut(),
             ),
             "Gather" => MPI_Gather(std::ptr::null(), 0, 0, std::ptr::null_mut(), 0, 0, 0, 0),
+            // Neighbours of `MPI_Iprobe`: `MPI_Probe` is deferred, not carried.
+            "Probe" => MPI_Probe(0, 0, 0, std::ptr::null_mut()),
+            "Improbe" => MPI_Improbe(
+                0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(),
+            ),
         };
         for (name, call) in cases {
             let before = stub_hits();

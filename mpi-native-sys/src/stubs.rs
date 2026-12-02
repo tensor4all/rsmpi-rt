@@ -1543,16 +1543,6 @@ pub unsafe fn MPI_Intercomm_merge(
     crate::stub("MPI_Intercomm_merge")
 }
 
-pub unsafe fn MPI_Iprobe(
-    source: c_int,
-    tag: c_int,
-    comm: MPI_Comm,
-    flag: *mut c_int,
-    status: *mut MPI_Status,
-) -> c_int {
-    crate::stub("MPI_Iprobe")
-}
-
 pub unsafe fn MPI_Irecv(
     buf: *mut c_void,
     count: c_int,

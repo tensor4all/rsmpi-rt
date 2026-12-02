@@ -419,6 +419,41 @@ pub unsafe fn MPI_Mprobe(
     rc
 }
 
+/// `MPI_Iprobe(source, tag, comm, int *flag, MPI_Status *status)`.
+///
+/// The status is copied out of the family's layout **only when the call succeeded and found a
+/// message** (`rc == 0 && *flag != 0`). When `*flag == 0` MPI leaves the status undefined, so
+/// its source, tag and error fields are never read and the caller's `MPI_Status` keeps its
+/// previous neutral fields.
+pub unsafe fn MPI_Iprobe(
+    source: c_int,
+    tag: c_int,
+    comm: MPI_Comm,
+    flag: *mut c_int,
+    status: *mut MPI_Status,
+) -> c_int {
+    let lib = loaded();
+    let rc = match lib.family {
+        Family::Mpich => {
+            type F = unsafe extern "C" fn(c_int, c_int, c_int, *mut c_int, *mut c_void) -> c_int;
+            static FN: OnceLock<usize> = OnceLock::new();
+            let f: F = std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Iprobe")));
+            f(source, tag, to_int(comm), flag, status_arg(lib, status))
+        }
+        Family::OpenMpi | Family::StandardAbi => {
+            type F =
+                unsafe extern "C" fn(c_int, c_int, *mut c_void, *mut c_int, *mut c_void) -> c_int;
+            static FN: OnceLock<usize> = OnceLock::new();
+            let f: F = std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Iprobe")));
+            f(source, tag, to_ptr(comm), flag, status_arg(lib, status))
+        }
+    };
+    if rc == 0 && *flag != 0 {
+        read_status(lib, status, rc);
+    }
+    rc
+}
+
 /// `MPI_Mrecv(buf, count, datatype, MPI_Message *message, MPI_Status *status)`: the message
 /// handle is in/out (the library sets it to `MPI_MESSAGE_NULL`).
 pub unsafe fn MPI_Mrecv(
@@ -498,5 +533,6 @@ mod tests {
             MPI_Datatype,
             MPI_Comm,
         ) -> c_int = MPI_Allgather;
+        let _: unsafe fn(c_int, c_int, MPI_Comm, *mut c_int, *mut MPI_Status) -> c_int = MPI_Iprobe;
     }
 }
