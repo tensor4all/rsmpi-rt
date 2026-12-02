@@ -61,6 +61,11 @@ memoffset = "0.9" # used by complex_datatype, which does not use "derive" featur
 
 # The following tests depend on specific features
 
+[[test]]
+name = "native_collectives"
+harness = false
+required-features = ["mpi-native-sys-backend"]
+
 [[example]]
 name = "complex_numbers"
 required-features = ["complex"]
