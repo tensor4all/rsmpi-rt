@@ -139,6 +139,10 @@ constant!(RSMPI_FLOAT, RSMPI_FLOAT_fn, MPI_Datatype, float);
 constant!(RSMPI_DOUBLE, RSMPI_DOUBLE_fn, MPI_Datatype, double);
 constant!(RSMPI_C_BOOL, RSMPI_C_BOOL_fn, MPI_Datatype, c_bool);
 
+constant!(RSMPI_MIN, RSMPI_MIN_fn, MPI_Op, op_min);
+constant!(RSMPI_MAX, RSMPI_MAX_fn, MPI_Op, op_max);
+constant!(RSMPI_SUM, RSMPI_SUM_fn, MPI_Op, op_sum);
+
 /// `MPI_SUCCESS` is 0 in every family; this needs no library.
 pub fn RSMPI_SUCCESS() -> c_int {
     crate::consts::SUCCESS

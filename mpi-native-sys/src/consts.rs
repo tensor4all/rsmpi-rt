@@ -59,6 +59,9 @@ pub struct Consts {
     pub float: usize,
     pub double: usize,
     pub c_bool: usize,
+    pub op_min: usize,
+    pub op_max: usize,
+    pub op_sum: usize,
     /// Offsets of `MPI_SOURCE`, `MPI_TAG`, `MPI_ERROR` in the family's `MPI_Status`.
     pub status_offsets: (usize, usize, usize),
 }
@@ -125,6 +128,9 @@ impl Consts {
                 float: 0x4c00_040a,
                 double: 0x4c00_080b,
                 c_bool: 0x4c00_013f,
+                op_max: 0x5800_0001,
+                op_min: 0x5800_0002,
+                op_sum: 0x5800_0003,
                 status_offsets: (8, 12, 16),
             },
             Family::StandardAbi => Consts {
@@ -174,6 +180,9 @@ impl Consts {
                 float: 0x210,
                 double: 0x214,
                 c_bool: 0x238,
+                op_sum: 0x21,
+                op_min: 0x22,
+                op_max: 0x23,
                 status_offsets: (0, 4, 8),
             },
             Family::OpenMpi => Consts {
@@ -225,6 +234,9 @@ impl Consts {
                 float: addr("ompi_mpi_float"),
                 double: addr("ompi_mpi_double"),
                 c_bool: addr("ompi_mpi_c_bool"),
+                op_min: addr("ompi_mpi_op_min"),
+                op_max: addr("ompi_mpi_op_max"),
+                op_sum: addr("ompi_mpi_op_sum"),
                 status_offsets: (0, 4, 8),
             },
         }
@@ -264,6 +276,12 @@ mod tests {
         assert_eq!((m.status_offsets.0, a.status_offsets.0), (8, 0));
         assert_eq!((a.thread_serialized, a.thread_multiple), (2048, 4096));
         assert!(m.thread_single < m.thread_funneled && a.thread_funneled < a.thread_serialized);
+        // Predefined ops: MPICH `mpi.h` 5.0.2 and the standard ABI `mpi.h` (`d224b2bf`).
+        assert_eq!(
+            (m.op_max, m.op_min, m.op_sum),
+            (0x58000001, 0x58000002, 0x58000003)
+        );
+        assert_eq!((a.op_sum, a.op_min, a.op_max), (0x21, 0x22, 0x23));
     }
 
     #[test]
@@ -274,7 +292,11 @@ mod tests {
             0x1000 + seen.len()
         });
         assert!(seen.contains(&"ompi_mpi_comm_world".to_string()));
+        for op in ["ompi_mpi_op_min", "ompi_mpi_op_max", "ompi_mpi_op_sum"] {
+            assert_eq!(seen.iter().filter(|n| *n == op).count(), 1, "{op}");
+        }
         assert_ne!(o.comm_world, o.comm_self);
+        assert!(o.op_min != o.op_max && o.op_max != o.op_sum && o.op_min != o.op_sum);
         assert_eq!((o.tag_ub, o.status_ignore, o.proc_null), (0, 0, -2));
     }
 
@@ -284,5 +306,101 @@ mod tests {
         assert!(!m.comm_handle_is_plausible(0));
         assert!(!m.comm_handle_is_plausible(m.comm_null));
         assert!(m.comm_handle_is_plausible(m.comm_world));
+    }
+
+    /// The MPICH builtin handles with the object class of their field: comm = 1, group = 2,
+    /// datatype = 3, errhandler = 5, op = 6.
+    fn mpich_builtin_handles(c: &Consts) -> Vec<(&'static str, usize, u32)> {
+        vec![
+            ("comm_world", c.comm_world, 1),
+            ("comm_self", c.comm_self, 1),
+            ("group_empty", c.group_empty, 2),
+            ("byte", c.byte, 3),
+            ("int8_t", c.int8_t, 3),
+            ("int16_t", c.int16_t, 3),
+            ("int32_t", c.int32_t, 3),
+            ("int64_t", c.int64_t, 3),
+            ("uint8_t", c.uint8_t, 3),
+            ("uint16_t", c.uint16_t, 3),
+            ("uint32_t", c.uint32_t, 3),
+            ("uint64_t", c.uint64_t, 3),
+            ("float", c.float, 3),
+            ("double", c.double, 3),
+            ("c_bool", c.c_bool, 3),
+            ("errors_are_fatal", c.errors_are_fatal, 5),
+            ("errors_return", c.errors_return, 5),
+            ("op_min", c.op_min, 6),
+            ("op_max", c.op_max, 6),
+            ("op_sum", c.op_sum, 6),
+        ]
+    }
+
+    #[test]
+    fn mpich_handles_have_the_builtin_kind_and_the_object_class_of_their_field() {
+        let m = Consts::for_family(Family::Mpich, |_| unreachable!());
+        for (name, h, class) in mpich_builtin_handles(&m) {
+            let h = h as u32;
+            assert_eq!(h >> 30, 0b01, "{name} = {h:#x}: not a builtin handle");
+            assert_eq!(
+                (h >> 26) & 0xf,
+                class,
+                "{name} = {h:#x}: wrong object class"
+            );
+        }
+        // Negative witness: the null handles are of the invalid kind.
+        for (name, h) in [
+            ("comm_null", m.comm_null),
+            ("datatype_null", m.datatype_null),
+            ("group_null", m.group_null),
+            ("info_null", m.info_null),
+            ("message_null", m.message_null),
+            ("request_null", m.request_null),
+        ] {
+            assert_eq!(
+                (h as u32) >> 30,
+                0b00,
+                "{name} = {h:#x}: not an invalid handle"
+            );
+        }
+    }
+
+    #[test]
+    fn standard_abi_op_handles_are_in_the_op_range() {
+        let a = Consts::for_family(Family::StandardAbi, |_| unreachable!());
+        let ops = [a.op_min, a.op_max, a.op_sum];
+        for op in ops {
+            // 0x20 is MPI_OP_NULL; the predefined ops start above it.
+            assert!((0x21..=0x2f).contains(&op), "{op:#x}");
+        }
+        assert!(ops[0] != ops[1] && ops[1] != ops[2] && ops[0] != ops[2]);
+        let others = [
+            a.comm_world,
+            a.comm_self,
+            a.comm_null,
+            a.datatype_null,
+            a.info_null,
+            a.message_null,
+            a.message_no_proc,
+            a.request_null,
+            a.group_null,
+            a.group_empty,
+            a.errors_are_fatal,
+            a.errors_return,
+            a.byte,
+            a.int8_t,
+            a.int16_t,
+            a.int32_t,
+            a.int64_t,
+            a.uint8_t,
+            a.uint16_t,
+            a.uint32_t,
+            a.uint64_t,
+            a.float,
+            a.double,
+            a.c_bool,
+        ];
+        for h in others {
+            assert!(!ops.contains(&h), "handle {h:#x} collides with an op");
+        }
     }
 }

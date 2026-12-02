@@ -171,6 +171,7 @@ thunk!(MPI_Send(v buf: *const c_void, v count: c_int, h datatype, v dest: c_int,
 thunk!(MPI_Get_count(cs status, h datatype, v count: *mut c_int) -> c_int);
 thunk!(MPI_Error_string(v errorcode: c_int, v string: *mut c_char, v resultlen: *mut c_int) -> c_int);
 thunk!(MPI_Barrier(h comm) -> c_int);
+thunk!(MPI_Allreduce(v sendbuf: *const c_void, v recvbuf: *mut c_void, v count: c_int, h datatype, h op, h comm) -> c_int);
 thunk!(MPI_Wtime() -> c_double);
 thunk!(MPI_Wtick() -> c_double);
 
@@ -467,4 +468,23 @@ pub unsafe fn MPI_Mrecv(
     };
     read_status(lib, status, rc);
     rc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each carried collective keeps the exact neutral signature its panic stub had, so
+    /// rsmpi-rt's `ffi` calls compile unchanged. A compile-time check; nothing is called.
+    #[test]
+    fn carried_functions_keep_their_neutral_signatures() {
+        let _: unsafe fn(
+            *const c_void,
+            *mut c_void,
+            c_int,
+            MPI_Datatype,
+            MPI_Op,
+            MPI_Comm,
+        ) -> c_int = MPI_Allreduce;
+    }
 }
