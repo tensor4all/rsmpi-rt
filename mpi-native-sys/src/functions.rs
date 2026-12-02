@@ -6,7 +6,9 @@
 //! differ only in their constant tables and status layout.
 //!
 //! The carried set is `docs/design/mpi-native-abi.md` §3's "may" list plus what rsmpi-rt's
-//! communicator construction calls. Every other `ffi` name is a panic stub in
+//! communicator construction calls. Among the collectives that is `MPI_Allreduce` (with the
+//! `MPI_MIN`, `MPI_MAX` and `MPI_SUM` op handles only), `MPI_Bcast`, `MPI_Allgather`,
+//! `MPI_Alltoallv` and `MPI_Iprobe`. Every other `ffi` name is a panic stub in
 //! [`crate::stubs`].
 
 use std::{

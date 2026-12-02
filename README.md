@@ -72,8 +72,12 @@ passing foreign handles. There is no wrapper fallback: MPItrampoline support was
 (`mpi-rt-sys 0.1.0` stays on crates.io).
 
 Only a carried subset of MPI is real (initialization, communicator queries, blocking send,
-matched probe/receive, error strings). Every other name in `ffi` is a stub that panics with an
-`UnsupportedMpiCall` payload and increments `mpi_native_sys::stub_hits()`.
+matched probe/receive, error strings, and the collectives `MPI_Allreduce`, `MPI_Bcast`,
+`MPI_Allgather`, `MPI_Alltoallv` and `MPI_Iprobe`; `MPI_Allreduce` carries the predefined
+operations `MPI_MIN`, `MPI_MAX` and `MPI_SUM`, so `RSMPI_PROD` and the other ops are stubs).
+Every other name in `ffi` is a stub that panics with an `UnsupportedMpiCall` payload and
+increments `mpi_native_sys::stub_hits()`. `ci/run-native-scenarios.sh` runs the carried
+collectives under `mpiexec` on whatever MPI library is installed.
 
 ## Optional Features
 

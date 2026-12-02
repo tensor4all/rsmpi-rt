@@ -1,5 +1,13 @@
 # RSMPI Release Notes
 
+## Unreleased
+
+The `mpi-native-sys-backend` carries these collectives for real, on all three families:
+`MPI_Allreduce` (with the `MPI_MIN`, `MPI_MAX` and `MPI_SUM` op handles; the other ops stay
+stubs), `MPI_Bcast`, `MPI_Allgather`, `MPI_Alltoallv` and `MPI_Iprobe`. `MPI_Probe` and every
+other function are still stubs. `ci/run-native-scenarios.sh` and the `Native backend` workflow
+run them under `mpiexec` on MPICH and Open MPI.
+
 ## 0.9.0
 
 **Breaking.** The MPItrampoline/MPIwrapper backend is removed: the `mpi-rt-sys-backend` feature
