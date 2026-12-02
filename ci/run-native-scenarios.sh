@@ -1,0 +1,49 @@
+#!/bin/sh
+# Run the `mpi-native-sys-backend` checks against whatever MPI library is installed:
+#
+#   1. the unit tests of `mpi-native-sys` (no MPI library needed),
+#   2. the host-initialized scenario test `tests/native_collectives.rs` under `mpiexec` with 2 and
+#      4 ranks. It must exit 0 on every rank: every scenario `ok` and zero stub hits.
+#
+# Environment:
+#   MPIEXEC          launcher to use (default: mpiexec)
+#   MPI_NATIVE_LIB   path of the MPI library to load, e.g. a user-local MPICH; unset means the
+#                    soname search finds the system library
+
+set -e
+
+# enable oversubscribing for Open-MPI 4.x
+export OMPI_MCA_rmaps_base_oversubscribe=1
+# Open-MPI 5.x: https://github.com/open-mpi/ompi/issues/8955#issuecomment-846272943
+export PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe
+
+MPIEXEC="${MPIEXEC:-mpiexec}"
+
+cargo test -p mpi-native-sys
+
+# The test binary's path comes from cargo's JSON messages: the `executable` field of the
+# compiler artifact of the `native_collectives` test target.
+messages=$(cargo test --no-default-features --features mpi-native-sys-backend \
+  --test native_collectives --no-run --message-format=json)
+if command -v jq >/dev/null 2>&1; then
+  binary=$(printf '%s\n' "${messages}" | jq -r \
+    'select(.reason == "compiler-artifact" and .target.name == "native_collectives" and .executable != null) | .executable' |
+    tail -n 1)
+else
+  binary=$(printf '%s\n' "${messages}" |
+    grep '"name":"native_collectives"' |
+    sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' |
+    tail -n 1)
+fi
+if [ -z "${binary}" ] || [ ! -x "${binary}" ]; then
+  echo "could not find the native_collectives test binary (got: '${binary}')" >&2
+  exit 1
+fi
+echo "scenario binary: ${binary}"
+echo "launcher: ${MPIEXEC}; MPI_NATIVE_LIB=${MPI_NATIVE_LIB:-<unset>}"
+
+for n in 2 4; do
+  echo "--- ${MPIEXEC} -n ${n}"
+  "${MPIEXEC}" -n "${n}" "${binary}"
+done
+echo "native scenarios passed on 2 and 4 ranks"

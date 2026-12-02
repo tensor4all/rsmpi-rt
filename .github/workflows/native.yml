@@ -1,0 +1,31 @@
+name: Native backend
+
+# The `mpi-native-sys-backend` needs no libclang and no MPI headers: it loads the installed MPI
+# library at run time. Its unit tests and the host-initialized scenarios run on the system
+# MPICH and Open MPI of the runner. Kept apart from `test.yaml`, whose matrix is built around the
+# bindgen backend (libclang, MSRV, macOS and Windows legs).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  native:
+    name: native scenarios (${{ matrix.mpi_package }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mpi_package: [libmpich-dev, libopenmpi-dev]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install MPI
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.mpi_package }}
+      - name: Native scenarios
+        run: ci/run-native-scenarios.sh
