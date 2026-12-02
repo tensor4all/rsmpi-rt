@@ -132,16 +132,6 @@ pub unsafe fn MPI_Alltoallw(
     crate::stub("MPI_Alltoallw")
 }
 
-pub unsafe fn MPI_Bcast(
-    buffer: *mut c_void,
-    count: c_int,
-    datatype: MPI_Datatype,
-    root: c_int,
-    comm: MPI_Comm,
-) -> c_int {
-    crate::stub("MPI_Bcast")
-}
-
 pub unsafe fn MPI_Bsend(
     buf: *const c_void,
     count: c_int,

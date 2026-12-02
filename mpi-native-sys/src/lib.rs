@@ -118,6 +118,8 @@ mod tests {
             "Reduce_scatter" => MPI_Reduce_scatter(
                 std::ptr::null(), std::ptr::null_mut(), std::ptr::null(), 0, 0, 0,
             ),
+            // Neighbours of `MPI_Bcast`.
+            "Ibcast" => MPI_Ibcast(std::ptr::null_mut(), 0, 0, 0, 0, std::ptr::null_mut()),
         };
         for (name, call) in cases {
             let before = stub_hits();
