@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Classify every panic stub in src/stubs.rs into a coverage bucket.
 
-Usage: python3 gen/classify_stubs.py <path-to-mpi-rt-sys/src> > gen/coverage.md
+Library of gen/gen_stubs.py, which writes coverage.md; running this file prints the same text.
 
 The surface is every `ffi` name that the hand-written carried set (src/functions.rs,
 src/constants.rs) does not define; `gen/gen_stubs.py` imports `load_surface`/`classify` from
@@ -42,6 +42,12 @@ REFUSE = {
     "MPI_Type_hvector": "removed MPI-1 name",
     "MPI_Type_hindexed": "removed MPI-1 name",
     "MPI_Type_struct": "removed MPI-1 name",
+    "MPI_Handler_function": "removed MPI-1 name",
+    **{n: "removed MPI-1 name (deleted in MPI-3.0)" for n in (
+        "RSMPI_DUP_FN", "RSMPI_DUP_FN_fn", "RSMPI_NULL_COPY_FN", "RSMPI_NULL_COPY_FN_fn",
+        "RSMPI_NULL_DELETE_FN", "RSMPI_NULL_DELETE_FN_fn", "RSMPI_COMBINER_HINDEXED",
+        "RSMPI_COMBINER_HINDEXED_fn", "RSMPI_COMBINER_HVECTOR", "RSMPI_COMBINER_HVECTOR_fn",
+        "RSMPI_COMBINER_STRUCT", "RSMPI_COMBINER_STRUCT_fn")},
 }
 
 # Otherwise-mechanical functions whose int arguments/outputs can hold per-family constant values.
@@ -123,7 +129,7 @@ def load_surface(old):
     return {n: v for n, v in old_items.items() if n not in carried}
 
 
-def classify(name, kind, argstr, ret):
+def analyze(name, kind, argstr, ret):
     args = split_sig(argstr.rstrip(","))
     ret = ret.replace("->", "").strip()
     flags = []
@@ -131,15 +137,21 @@ def classify(name, kind, argstr, ret):
         if t.startswith("*") and n in SENTINEL_NAMES:
             flags.append(f"{n}: {SENTINEL_NAMES[n]}")
     if name.startswith("RSMPI_"):
-        return "constant", "RSMPI_* accessor, not a libmpi call", flags
+        if name in REFUSE:
+            return "refuse-candidate", REFUSE[name], flags, {}
+        return "constant", "RSMPI_* accessor, not a libmpi call", flags, {}
     if name in REFUSE:
-        return "refuse-candidate", REFUSE[name], flags
+        return "refuse-candidate", REFUSE[name], flags, {}
+    if name.startswith("MPIX_"):
+        return "other", "MPIX extension, not exported by every library (a missing symbol must stay an UnsupportedMpiCall stub)", flags, {}
+    if name in OUTPUT_SENTINELS:
+        return "other", OUTPUT_SENTINELS[name], flags, {}
     reasons = {}
 
     def note(b, r):
         reasons.setdefault(b, []).append(r)
 
-    ret_ok = ret in ("c_int", "c_double", "")
+    ret_ok = ret in ("c_int", "c_double", "", "MPI_Aint")
     if not ret_ok:
         note("other", f"return type `{ret}`")
     for n, t in args:
@@ -176,14 +188,13 @@ def classify(name, kind, argstr, ret):
         if b in reasons:
             r = "; ".join(reasons[b])
             if b == "width":
-                r += " (same width in all families on 64-bit Linux: Aint/Count/Offset 64-bit, Fint int; "
-                r += "carried by value without conversion, check c2f/f2c separately)"
-            return b, r, flags
-    if name.startswith("MPIX_"):
-        return "other", "MPIX extension, not exported by every library (a missing symbol must stay an UnsupportedMpiCall stub)", flags
-    if name in OUTPUT_SENTINELS:
-        return "other", OUTPUT_SENTINELS[name], flags
-    return "mechanical", "handles, scalars, plain pointers", flags
+                r += " (Aint/Count/Offset are isize/i64 in every family on 64-bit: passed through)"
+            return b, r, flags, reasons
+    return "mechanical", "handles, scalars, plain pointers", flags, reasons
+
+
+def classify(*sig):
+    return analyze(*sig)[:3]
 
 
 def mechanical_thunk(name, argstr, ret):
@@ -195,29 +206,37 @@ def mechanical_thunk(name, argstr, ret):
             parts.append(f"h {n}")
         elif t == "*const MPI_Status":
             parts.append(f"cs {n}")
-        elif re.fullmatch(r"(\*(mut|const) )*(c_void|c_int|c_char|c_double)|c_int|c_double", t):
+        elif re.fullmatch(r"(\*(mut|const) )*(c_void|c_int|c_char|c_double|MPI_Aint|MPI_Count|MPI_Offset)|c_int|c_double|MPI_Aint|MPI_Count|MPI_Offset", t):
             parts.append(f"v {n}: {t}")
         else:
             return None
-    if ret not in ("c_int", "c_double"):
+    if ret not in ("c_int", "c_double", "MPI_Aint"):
         return None
     return f"thunk!({name}({', '.join(parts)}) -> {ret});"
 
 
-def is_generated(name, kind, args, ret, flags):
-    return classify(name, kind, args, ret)[0] == "mechanical" and not flags and kind == "unsafe fn" \
-        and mechanical_thunk(name, args, ret) is not None
+def is_generated(name, kind, args, ret, flags=None):
+    """Emitted as a `thunk!`: mechanical, or only Aint/Count/Offset wide (never MPI_Fint).
+    Sentinel-capable pointer arguments do not block generation (see the generated header)."""
+    bucket, _, _, reasons = analyze(name, kind, args, ret)
+    if kind != "unsafe fn" or mechanical_thunk(name, args, ret) is None:
+        return False
+    if bucket == "mechanical":
+        return True
+    if bucket == "width" and set(reasons) == {"width"}:
+        return not any("MPI_Fint" in r for r in reasons["width"]) and not re.search(r"_(c2f|f2c)$", name)
+    return False
 
 
-def main():
-    surface = load_surface(sys.argv[1])
+def render_coverage(surface):
+    """The text of gen/coverage.md for `surface` (the output of `load_surface`)."""
     rows = []
     for name, (kind, args, ret) in surface.items():
         b, r, f = classify(name, kind, args, ret)
         # MPI_Fint conversions are not value-identical across families.
         if re.search(r"_(c2f|f2c)$", name) and b != "constant":
             b, r = "width", "MPI_Fint conversion: MPICH Fint==handle int, Open MPI/ABI use a table index; per-family logic"
-        gen = "generated" if is_generated(name, kind, args, ret, f) else "stub"
+        gen = "generated" if is_generated(name, kind, args, ret) else "stub"
         rows.append((name, b, r, "; ".join(f), gen))
 
     counts = {}
@@ -226,17 +245,19 @@ def main():
     order = ["mechanical", "handle-out", "status-out", "handle-array", "width", "callback",
              "constant", "refuse-candidate", "other"]
     ngen = sum(1 for r in rows if r[4] == "generated")
-    print("# Stub coverage classification\n")
-    print("Generated by `gen/classify_stubs.py` from the `mpi-rt-sys` surface; do not edit.\n")
-    print(f"Total names outside the hand-written carried set: {len(rows)}"
-          f" ({ngen} emitted as `thunk!` in `src/generated_thunks.rs`, the rest panic stubs)\n")
-    print("| Bucket | Count |\n|---|---|")
+    out = []
+    out.append("# Stub coverage classification\n")
+    out.append("Generated by `gen/gen_stubs.py` (`gen/classify_stubs.py`) from the `mpi-rt-sys` surface; do not edit.\n")
+    out.append(f"Total names outside the hand-written carried set: {len(rows)}"
+               f" ({ngen} emitted as `thunk!` in `src/generated_thunks.rs`, the rest panic stubs)\n")
+    out.append("| Bucket | Count |\n|---|---|")
     for b in order:
-        print(f"| {b} | {counts.get(b, 0)} |")
-    print("\n| Name | Bucket | Reason | Sentinel-capable pointer args | Emitted as |\n|---|---|---|---|---|")
+        out.append(f"| {b} | {counts.get(b, 0)} |")
+    out.append("\n| Name | Bucket | Reason | Sentinel-capable pointer args | Emitted as |\n|---|---|---|---|---|")
     for name, b, r, f, g in sorted(rows, key=lambda x: (order.index(x[1]), x[0])):
-        print(f"| {name} | {b} | {r.replace('|', '/')} | {f} | {g} |")
+        out.append(f"| {name} | {b} | {r.replace('|', '/')} | {f} | {g} |")
+    return "\n".join(out) + "\n"
 
 
 if __name__ == "__main__":
-    main()
+    sys.stdout.write(render_coverage(load_surface(sys.argv[1])))
