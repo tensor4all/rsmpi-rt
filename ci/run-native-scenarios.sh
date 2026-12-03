@@ -57,28 +57,5 @@ for n in 2 4; do
 done
 echo "native scenarios passed on 2 and 4 ranks"
 
-# Symbol guard: every carried `thunk!(NAME` must be exported by the library the scenarios
-# loaded. A function that is a C macro there (e.g. Open MPI's MPI_Aint_add) has no symbol and
-# would fail at its first call, so a batch of generated thunks cannot pass CI unchecked.
-library=$(sed -n 's/.*MPI library: \(.*\) ([a-z-]*), [0-9]* ranks.*/\1/p' "${log}" | head -n 1)
-if [ -z "${library}" ]; then
-  echo "no MPI library path in the scenario output; skipping the symbol guard"
-  exit 0
-fi
-if ! command -v nm >/dev/null 2>&1; then
-  echo "nm not found; skipping the symbol guard" >&2
-  exit 0
-fi
-exports=$(mktemp)
-carried=$(mktemp)
-trap 'rm -f "${log}" "${exports}" "${carried}"' EXIT
-nm -D --defined-only "${library}" | awk '{print $NF}' | sed 's/@.*//' | sort -u >"${exports}"
-grep -ho 'thunk!([A-Za-z0-9_]*' mpi-native-sys/src/functions.rs mpi-native-sys/src/generated_thunks.rs |
-  sed 's/thunk!(//' | sort -u >"${carried}"
-missing=$(comm -23 "${carried}" "${exports}")
-if [ -n "${missing}" ]; then
-  echo "thunks not exported by ${library}:" >&2
-  echo "${missing}" >&2
-  exit 1
-fi
-echo "all $(wc -l <"${carried}" | tr -d ' ') carried thunk symbols exported by ${library}"
+# Symbol guard: every carried thunk must be exported by the library the scenarios loaded.
+ci/check-native-symbols.sh "${log}"
