@@ -11,12 +11,17 @@ set -euo pipefail
 log=${1:?usage: check-native-symbols.sh <scenario-output-log>}
 sources=${NATIVE_THUNK_SOURCES:-"mpi-native-sys/src/functions.rs mpi-native-sys/src/generated_thunks.rs"}
 
-if grep -q 'no MPI library found' "${log}"; then
+library=$(sed -n 's/.*MPI library: \(.*\) ([a-z-]*), [0-9]* ranks.*/\1/p' "${log}" | head -n 1)
+
+# The only skip is the scenario's own standalone report, whose text is the complete (two-line)
+# message printed by tests/native_collectives.rs. A library record always wins over it.
+if [ -z "${library}" ] &&
+  grep -q '^no MPI library found (' "${log}" &&
+  grep -q '); skipping the native collective scenarios$' "${log}"; then
   echo "scenarios reported no MPI library; skipping the symbol guard"
   exit 0
 fi
 
-library=$(sed -n 's/.*MPI library: \(.*\) ([a-z-]*), [0-9]* ranks.*/\1/p' "${log}" | head -n 1)
 if [ -z "${library}" ]; then
   echo "symbol guard: no 'MPI library: <path> (<family>), N ranks' line in ${log}" >&2
   exit 1
@@ -28,8 +33,23 @@ trap 'rm -rf "${tmp}"' EXIT
 nm -D --defined-only "${library}" >"${tmp}/nm.txt"
 awk '{print $NF}' "${tmp}/nm.txt" | sed 's/@.*//' | sort -u >"${tmp}/exports"
 
-# shellcheck disable=SC2086
-grep -ho 'thunk!([A-Za-z0-9_]*' ${sources} >"${tmp}/raw" || true
+# Every source must be readable; grep status 1 (no match) is checked through the empty list
+# below, status 2 (error) fails the script.
+for source in ${sources}; do
+  if [ ! -r "${source}" ]; then
+    echo "symbol guard: thunk source ${source} is missing or unreadable" >&2
+    exit 1
+  fi
+done
+: >"${tmp}/raw"
+for source in ${sources}; do
+  status=0
+  grep -ho 'thunk!([A-Za-z0-9_]*' "${source}" >>"${tmp}/raw" || status=$?
+  if [ "${status}" -gt 1 ]; then
+    echo "symbol guard: grep failed on ${source}" >&2
+    exit 1
+  fi
+done
 sed 's/thunk!(//' "${tmp}/raw" | sort -u >"${tmp}/carried"
 if [ ! -s "${tmp}/carried" ] || [ ! -s "${tmp}/exports" ]; then
   echo "symbol guard: empty thunk list or empty export list; nothing was checked" >&2
