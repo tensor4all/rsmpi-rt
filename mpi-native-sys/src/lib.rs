@@ -101,8 +101,9 @@ mod tests {
     }
 
     /// The carried-set boundary: each nearest non-carried neighbour of a carried function is
-    /// still a stub. One test walks the whole table because `stub_hits` is a process-global
-    /// counter and no other test in this crate may enter a stub.
+    /// still a stub. `stub_hits` is a process-global counter and cargo runs tests on parallel
+    /// threads, so the count is checked as "at least one more": exact only while this is the
+    /// sole test that enters a stub, and still correct once another one does.
     #[test]
     fn stubs_panic_with_a_typed_payload_and_are_counted() {
         let cases = stub_cases! {
@@ -149,7 +150,7 @@ mod tests {
             let err = std::panic::catch_unwind(call).unwrap_err();
             let hit = err.downcast::<UnsupportedMpiCall>().expect("typed payload");
             assert_eq!(hit.name, name);
-            assert_eq!(stub_hits(), before + 1, "MPI_{name}");
+            assert!(stub_hits() > before, "MPI_{name} was not counted");
         }
     }
 }
