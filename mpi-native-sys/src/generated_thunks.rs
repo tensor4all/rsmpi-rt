@@ -11,8 +11,6 @@ thunk!(MPI_Accumulate(v origin_addr: *const c_void, v origin_count: c_int, h ori
 thunk!(MPI_Add_error_class(v errorclass: *mut c_int) -> c_int);
 thunk!(MPI_Add_error_code(v errorclass: c_int, v errorcode: *mut c_int) -> c_int);
 thunk!(MPI_Add_error_string(v errorcode: c_int, v string: *const c_char) -> c_int);
-thunk!(MPI_Aint_add(v base: MPI_Aint, v disp: MPI_Aint) -> MPI_Aint);
-thunk!(MPI_Aint_diff(v addr1: MPI_Aint, v addr2: MPI_Aint) -> MPI_Aint);
 thunk!(MPI_Allgatherv(v sendbuf: *const c_void, v sendcount: c_int, h sendtype, v recvbuf: *mut c_void, v recvcounts: *const c_int, v displs: *const c_int, h recvtype, h comm) -> c_int);
 thunk!(MPI_Alloc_mem(v size: MPI_Aint, h info, v baseptr: *mut c_void) -> c_int);
 thunk!(MPI_Alltoall(v sendbuf: *const c_void, v sendcount: c_int, h sendtype, v recvbuf: *mut c_void, v recvcount: c_int, h recvtype, h comm) -> c_int);

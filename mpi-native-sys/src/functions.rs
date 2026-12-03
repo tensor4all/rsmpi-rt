@@ -510,9 +510,40 @@ pub unsafe fn MPI_Mrecv(
     rc
 }
 
+/// `MPI_Aint_add(base, disp)`: address arithmetic with wrapping semantics.
+///
+/// Hand-written rather than a thunk: Open MPI defines this as a C macro in `mpi.h`, so its
+/// `libmpi` exports no such symbol. The result is the same in every family, so no library
+/// call is made.
+pub unsafe fn MPI_Aint_add(base: MPI_Aint, disp: MPI_Aint) -> MPI_Aint {
+    base.wrapping_add(disp)
+}
+
+/// `MPI_Aint_diff(addr1, addr2)`: `addr1 - addr2` with wrapping semantics.
+///
+/// Hand-written for the same reason as [`MPI_Aint_add`]: a macro in Open MPI's `mpi.h`.
+pub unsafe fn MPI_Aint_diff(addr1: MPI_Aint, addr2: MPI_Aint) -> MPI_Aint {
+    addr1.wrapping_sub(addr2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pure Rust address arithmetic: no MPI library is loaded.
+    #[test]
+    fn aint_add_and_diff_follow_the_standard() {
+        unsafe {
+            assert_eq!(MPI_Aint_add(100, 28), 128);
+            assert_eq!(MPI_Aint_add(100, -4), 96);
+            assert_eq!(MPI_Aint_diff(128, 100), 28);
+            assert_eq!(MPI_Aint_diff(100, 128), -28);
+            // Wraps like unsigned address arithmetic instead of panicking.
+            assert_eq!(MPI_Aint_add(MPI_Aint::MAX, 1), MPI_Aint::MIN);
+            assert_eq!(MPI_Aint_diff(MPI_Aint::MIN, 1), MPI_Aint::MAX);
+            assert_eq!(MPI_Aint_diff(MPI_Aint_add(40, 8), 40), 8);
+        }
+    }
 
     /// Each carried collective keeps the exact neutral signature its panic stub had, so
     /// rsmpi-rt's `ffi` calls compile unchanged. A compile-time check; nothing is called.
