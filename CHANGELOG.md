@@ -4,14 +4,20 @@
 
 The `mpi-native-sys-backend` carries these collectives for real, on all three families:
 `MPI_Allreduce` (with the `MPI_MIN`, `MPI_MAX` and `MPI_SUM` op handles; the other ops stay
-stubs), `MPI_Bcast`, `MPI_Allgather`, `MPI_Alltoallv` and `MPI_Iprobe`. `MPI_Probe` and every
-other function are still stubs. `ci/run-native-scenarios.sh` and the `Native backend` workflow
+stubs), `MPI_Bcast`, `MPI_Allgather`, `MPI_Alltoallv` and `MPI_Iprobe`. `MPI_Probe` and the
+functions not listed below are still stubs. `ci/run-native-scenarios.sh` and the `Native backend` workflow
 run them under `mpiexec` on MPICH and Open MPI.
 
 `mpi-native-sys/gen/gen_stubs.py` now also generates a `thunk!` for every `ffi` function whose
-arguments are only handles, scalars and plain pointers (149 functions, listed with the reason
-for every remaining stub in `mpi-native-sys/gen/coverage.md`). `MPI_Aint_add` and
-`MPI_Aint_diff` are computed in Rust, since Open MPI implements them as macros. The scenario
+arguments are only handles, scalars and plain pointers (125 functions, listed with the reason
+for every remaining stub in `mpi-native-sys/gen/coverage.md`; 216 function stubs remain besides
+the `RSMPI_*` constant accessors). `MPI_File` is a pointer handle in MPICH, so every MPI-IO
+function stays a stub until a dedicated MPI-IO change. `MPI_Aint_add` and `MPI_Aint_diff` are
+computed in Rust, since Open MPI implements them as macros. Integer constants pass through
+untranslated and must come from the `RSMPI_*` accessors; several of those (`MPI_MODE_*`,
+`MPI_LOCK_*`, `MPI_SEEK_*`, `MPI_COMBINER_*`, `MPI_ROOT`, ...) are still stubs and panic at the
+accessor. `Communicator::get_name` no longer reads an uninitialized buffer (a bug inherited from
+upstream rsmpi). The scenario
 script additionally checks that the loaded library exports every carried symbol.
 
 ## 0.9.0

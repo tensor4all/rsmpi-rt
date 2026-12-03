@@ -13,11 +13,17 @@ so they cannot drift apart:
 
 A name is generated when every argument maps to an existing `thunk!` kind: handles by value,
 `*const MPI_Status`, scalars and plain pointers (including `MPI_Aint`, `MPI_Count` and
-`MPI_Offset`, which have one width in all families on 64-bit targets). Names stay stubs when
-they take callbacks, handle arrays, `MPI_Status` out-pointers, single-handle out-pointers,
-`MPI_Fint`, or are `MPIX_*` extensions (a missing symbol must stay a typed stub). Integer
-constants (`MPI_PROC_NULL`, `MPI_ERR_*`, `MPI_MODE_*`, `MPI_COMBINER_*`, ...) pass through
-untranslated, because the `RSMPI_*` accessors already return the identified family's values. Pointer
+`MPI_Offset`, which are signed 64-bit in the default LP64 builds of MPICH and Open MPI and in
+the MPI 5.0 standard ABI; a custom MPICH build can change `MPI_Aint` through `configure`).
+Names stay stubs when they take callbacks, handle arrays, `MPI_Status` out-pointers,
+single-handle out-pointers, `MPI_Fint` or an `MPI_File` (a pointer handle in MPICH, so MPI-IO is
+deferred to its own change together with `MPI_File_open`), or are `MPIX_*` extensions (a missing
+symbol must stay a typed stub). Integer constants (`MPI_PROC_NULL`, `MPI_ERR_*`, `MPI_MODE_*`,
+`MPI_COMBINER_*`, ...) pass through untranslated, because the `RSMPI_*` accessors already return
+the identified family's values; callers must take them from those accessors. Several accessors
+the generated thunks need (`MPI_MODE_*`, `MPI_LOCK_*`, `MPI_SEEK_*`, `MPI_COMBINER_*`,
+`MPI_ROOT`, ...) are still stubs, so those calls panic at the accessor until the constants are
+carried. The sentinel column of `coverage.md` is a name-based heuristic. Pointer
 sentinels (`MPI_IN_PLACE`, `MPI_BOTTOM`, ...) are passed through untranslated; the safe layer
 never passes one, and the sentinel accessors stay stubs until translation is designed.
 
