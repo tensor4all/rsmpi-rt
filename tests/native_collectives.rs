@@ -21,16 +21,20 @@
 //! by default all run. A scenario that reaches a stub is reported as `STUB` and fails the
 //! run, so the list doubles as the record of what is still missing.
 
-use std::mem::ManuallyDrop;
-use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
-use std::ptr;
+use std::{
+    mem::ManuallyDrop,
+    panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
+    ptr,
+};
 
-use mpi::collective::SystemOperation;
-use mpi::datatype::{Partition, PartitionMut};
-use mpi::ffi;
-use mpi::topology::SimpleCommunicator;
-use mpi::traits::*;
-use mpi::Count;
+use mpi::{
+    collective::SystemOperation,
+    datatype::{Partition, PartitionMut},
+    ffi,
+    topology::SimpleCommunicator,
+    traits::*,
+    Count,
+};
 
 type Scenario = fn(&SimpleCommunicator);
 
