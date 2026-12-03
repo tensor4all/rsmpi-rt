@@ -8,6 +8,12 @@ stubs), `MPI_Bcast`, `MPI_Allgather`, `MPI_Alltoallv` and `MPI_Iprobe`. `MPI_Pro
 other function are still stubs. `ci/run-native-scenarios.sh` and the `Native backend` workflow
 run them under `mpiexec` on MPICH and Open MPI.
 
+`mpi-native-sys/gen/gen_stubs.py` now also generates a `thunk!` for every `ffi` function whose
+arguments are only handles, scalars and plain pointers (149 functions, listed with the reason
+for every remaining stub in `mpi-native-sys/gen/coverage.md`). `MPI_Aint_add` and
+`MPI_Aint_diff` are computed in Rust, since Open MPI implements them as macros. The scenario
+script additionally checks that the loaded library exports every carried symbol.
+
 ## 0.9.0
 
 **Breaking.** The MPItrampoline/MPIwrapper backend is removed: the `mpi-rt-sys-backend` feature
