@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Classify every panic stub in src/stubs.rs into a coverage bucket.
 
-Usage: python3 gen/classify_stubs.py > gen/coverage.md
+Usage: python3 gen/classify_stubs.py <path-to-mpi-rt-sys/src> > gen/coverage.md
+
+The surface is every `ffi` name that the hand-written carried set (src/functions.rs,
+src/constants.rs) does not define; `gen/gen_stubs.py` imports `load_surface`/`classify` from
+here and emits the `mechanical` bucket as `thunk!` lines. The last column of coverage.md says
+whether a name is generated or still a panic stub.
 
 Buckets (hardest wins): callback > handle-array > width > status-out > handle-out >
 mechanical. `constant` (RSMPI_* accessors) and `refuse-candidate` (maintainer decision,
@@ -12,7 +17,6 @@ unchanged.
 import pathlib, re, sys
 
 here = pathlib.Path(__file__).resolve().parent.parent / "src"
-text = (here / "stubs.rs").read_text()
 
 HANDLES = {"MPI_Comm", "MPI_Datatype", "MPI_Errhandler", "MPI_File", "MPI_Group", "MPI_Info",
            "MPI_Message", "MPI_Op", "MPI_Request", "MPI_Win"}
@@ -38,6 +42,26 @@ REFUSE = {
     "MPI_Type_hvector": "removed MPI-1 name",
     "MPI_Type_hindexed": "removed MPI-1 name",
     "MPI_Type_struct": "removed MPI-1 name",
+}
+
+# Otherwise-mechanical functions whose int arguments/outputs can hold per-family constant values.
+OUTPUT_SENTINELS = {
+    "MPI_Cart_shift": "outputs may be MPI_PROC_NULL, whose value differs per family",
+    "MPI_Group_translate_ranks": "outputs may be MPI_UNDEFINED/MPI_PROC_NULL, per-family values",
+    "MPI_Group_compare": "result is an MPI_IDENT/MPI_SIMILAR/... enum with per-family values",
+    "MPI_Topo_test": "result is an MPI_CART/MPI_GRAPH/... enum with per-family values",
+    "MPI_Type_get_envelope": "combiner output is an MPI_COMBINER_* enum with per-family values",
+    "MPI_Error_class": "error class output is an MPI_ERR_* value, per-family numbering",
+    "MPI_Win_lock": "lock_type and assert are per-family constants (MPI_LOCK_*, MPI_MODE_*)",
+    "MPI_Win_lock_all": "assert is a per-family MPI_MODE_* constant",
+    "MPI_Win_fence": "assert is a per-family MPI_MODE_* constant",
+    "MPI_Win_post": "assert is a per-family MPI_MODE_* constant",
+    "MPI_Win_start": "assert is a per-family MPI_MODE_* constant",
+    "MPI_File_get_amode": "amode output is a per-family MPI_MODE_* bit set",
+    "MPI_Comm_call_errhandler": "errorcode is a per-family MPI_ERR_* value",
+    "MPI_File_call_errhandler": "errorcode is a per-family MPI_ERR_* value",
+    "MPI_Win_call_errhandler": "errorcode is a per-family MPI_ERR_* value",
+    "MPI_Add_error_string": "errorcode is a per-family MPI_ERR_* value",
 }
 
 # Sentinel-carrying pointer arguments, by parameter name.
@@ -71,17 +95,37 @@ def split_args(s):
     return out
 
 
-stubs = []
-for m in re.finditer(r'^pub (unsafe fn|fn) (\w+)\((.*?)\)\s*(->\s*[^{]+?)?\s*\{', text, re.S | re.M):
-    kind, name, args, ret = m.groups()
-    arglist = []
-    for a in split_args(re.sub(r"\s+", " ", args)):
-        n, t = a.split(":", 1)
-        arglist.append((n.strip(), t.strip()))
-    stubs.append((name, kind, arglist, (ret or "").replace("->", "").strip()))
+def split_sig(args):
+    return [tuple(x.strip() for x in a.split(":", 1)) for a in split_args(re.sub(r"\s+", " ", args))]
 
 
-def classify(name, kind, args, ret):
+def items(text):
+    out = {}
+    for m in re.finditer(r'^pub (unsafe fn|fn) (\w+)\((.*?)\)(\s*->\s*[^{]+?)?\s*\{', text, re.S | re.M):
+        kind, name, args, ret = m.groups()
+        out[name] = (kind, re.sub(r"\s+", " ", args).strip(), (ret or "").strip())
+    return out
+
+
+def load_surface(old):
+    """Every `ffi` name outside the hand-written carried set: {name: (kind, args, ret)}."""
+    old_items = {}
+    for f in ("functions.rs", "constants.rs"):
+        old_items.update(items((pathlib.Path(old) / f).read_text()))
+    carried = set()
+    fn_src = (here / "functions.rs").read_text()
+    carried |= set(re.findall(r"thunk!\((\w+)", fn_src))
+    carried |= set(re.findall(r"pub unsafe fn (\w+)", fn_src))
+    c_src = (here / "constants.rs").read_text()
+    for a, b in re.findall(r"constant!\(\s*(\w+),\s*(\w+),", c_src):
+        carried |= {a, b}
+    carried |= set(re.findall(r"pub (?:unsafe )?fn (\w+)", c_src))
+    return {n: v for n, v in old_items.items() if n not in carried}
+
+
+def classify(name, kind, argstr, ret):
+    args = split_sig(argstr.rstrip(","))
+    ret = ret.replace("->", "").strip()
     flags = []
     for n, t in args:
         if t.startswith("*") and n in SENTINEL_NAMES:
@@ -135,28 +179,64 @@ def classify(name, kind, args, ret):
                 r += " (same width in all families on 64-bit Linux: Aint/Count/Offset 64-bit, Fint int; "
                 r += "carried by value without conversion, check c2f/f2c separately)"
             return b, r, flags
+    if name.startswith("MPIX_"):
+        return "other", "MPIX extension, not exported by every library (a missing symbol must stay an UnsupportedMpiCall stub)", flags
+    if name in OUTPUT_SENTINELS:
+        return "other", OUTPUT_SENTINELS[name], flags
     return "mechanical", "handles, scalars, plain pointers", flags
 
 
-rows = []
-for s in stubs:
-    b, r, f = classify(*s)
-    # MPI_Fint-bearing handle conversion functions are not value-identical across families.
-    if re.search(r"_(c2f|f2c)$", s[0]) and b != "constant":
-        b, r = "width", "MPI_Fint conversion: MPICH Fint==handle int, Open MPI/ABI use a table index; per-family logic"
-    rows.append((s[0], b, r, "; ".join(f)))
+def mechanical_thunk(name, argstr, ret):
+    """The `thunk!` line for a mechanical function, or None if a type is out of scope."""
+    ret = ret.replace("->", "").strip()
+    parts = []
+    for n, t in split_sig(argstr.rstrip(",")):
+        if t in HANDLES:
+            parts.append(f"h {n}")
+        elif t == "*const MPI_Status":
+            parts.append(f"cs {n}")
+        elif re.fullmatch(r"(\*(mut|const) )*(c_void|c_int|c_char|c_double)|c_int|c_double", t):
+            parts.append(f"v {n}: {t}")
+        else:
+            return None
+    if ret not in ("c_int", "c_double"):
+        return None
+    return f"thunk!({name}({', '.join(parts)}) -> {ret});"
 
-counts = {}
-for _, b, _, _ in rows:
-    counts[b] = counts.get(b, 0) + 1
-order = ["mechanical", "handle-out", "status-out", "handle-array", "width", "callback",
-         "constant", "refuse-candidate", "other"]
-print("# Stub coverage classification\n")
-print("Generated by `gen/classify_stubs.py` from `src/stubs.rs`; do not edit.\n")
-print(f"Total stubs: {len(rows)}\n")
-print("| Bucket | Count |\n|---|---|")
-for b in order:
-    print(f"| {b} | {counts.get(b, 0)} |")
-print("\n| Name | Bucket | Reason | Sentinel-capable pointer args |\n|---|---|---|---|")
-for name, b, r, f in sorted(rows, key=lambda x: (order.index(x[1]), x[0])):
-    print(f"| {name} | {b} | {r.replace('|', '/')} | {f} |")
+
+def is_generated(name, kind, args, ret, flags):
+    return classify(name, kind, args, ret)[0] == "mechanical" and not flags and kind == "unsafe fn" \
+        and mechanical_thunk(name, args, ret) is not None
+
+
+def main():
+    surface = load_surface(sys.argv[1])
+    rows = []
+    for name, (kind, args, ret) in surface.items():
+        b, r, f = classify(name, kind, args, ret)
+        # MPI_Fint conversions are not value-identical across families.
+        if re.search(r"_(c2f|f2c)$", name) and b != "constant":
+            b, r = "width", "MPI_Fint conversion: MPICH Fint==handle int, Open MPI/ABI use a table index; per-family logic"
+        gen = "generated" if is_generated(name, kind, args, ret, f) else "stub"
+        rows.append((name, b, r, "; ".join(f), gen))
+
+    counts = {}
+    for _, b, _, _, _ in rows:
+        counts[b] = counts.get(b, 0) + 1
+    order = ["mechanical", "handle-out", "status-out", "handle-array", "width", "callback",
+             "constant", "refuse-candidate", "other"]
+    ngen = sum(1 for r in rows if r[4] == "generated")
+    print("# Stub coverage classification\n")
+    print("Generated by `gen/classify_stubs.py` from the `mpi-rt-sys` surface; do not edit.\n")
+    print(f"Total names outside the hand-written carried set: {len(rows)}"
+          f" ({ngen} emitted as `thunk!` in `src/generated_thunks.rs`, the rest panic stubs)\n")
+    print("| Bucket | Count |\n|---|---|")
+    for b in order:
+        print(f"| {b} | {counts.get(b, 0)} |")
+    print("\n| Name | Bucket | Reason | Sentinel-capable pointer args | Emitted as |\n|---|---|---|---|---|")
+    for name, b, r, f, g in sorted(rows, key=lambda x: (order.index(x[1]), x[0])):
+        print(f"| {name} | {b} | {r.replace('|', '/')} | {f} | {g} |")
+
+
+if __name__ == "__main__":
+    main()
