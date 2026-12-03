@@ -14,8 +14,10 @@ so they cannot drift apart:
 A name is generated when every argument maps to an existing `thunk!` kind: handles by value,
 `*const MPI_Status`, scalars and plain pointers (including `MPI_Aint`, `MPI_Count` and
 `MPI_Offset`, which have one width in all families on 64-bit targets). Names stay stubs when
-they take callbacks, handle arrays, `MPI_Status` out-pointers, single-handle out-pointers or
-`MPI_Fint`, are `MPIX_*` extensions, or carry per-family enum/flag/`MPI_PROC_NULL` values. Pointer
+they take callbacks, handle arrays, `MPI_Status` out-pointers, single-handle out-pointers,
+`MPI_Fint`, or are `MPIX_*` extensions (a missing symbol must stay a typed stub). Integer
+constants (`MPI_PROC_NULL`, `MPI_ERR_*`, `MPI_MODE_*`, `MPI_COMBINER_*`, ...) pass through
+untranslated, because the `RSMPI_*` accessors already return the identified family's values. Pointer
 sentinels (`MPI_IN_PLACE`, `MPI_BOTTOM`, ...) are passed through untranslated; the safe layer
 never passes one, and the sentinel accessors stay stubs until translation is designed.
 

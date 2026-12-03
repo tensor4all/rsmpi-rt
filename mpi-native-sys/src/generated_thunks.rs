@@ -3,11 +3,14 @@
 //
 // Pointer sentinels (MPI_IN_PLACE, MPI_BOTTOM, MPI_UNWEIGHTED, ...) are passed through
 // untranslated: the safe layer never passes one and the sentinel accessors stay stubs until
-// per-family translation is designed.
+// per-family translation is designed. Integer constants (MPI_PROC_NULL, MPI_ERR_*, MPI_MODE_*,
+// MPI_COMBINER_*, ...) pass through untranslated because the RSMPI_* accessors already return
+// the identified family's values.
 
 thunk!(MPI_Accumulate(v origin_addr: *const c_void, v origin_count: c_int, h origin_datatype, v target_rank: c_int, v target_disp: MPI_Aint, v target_count: c_int, h target_datatype, h op, h win) -> c_int);
 thunk!(MPI_Add_error_class(v errorclass: *mut c_int) -> c_int);
 thunk!(MPI_Add_error_code(v errorclass: c_int, v errorcode: *mut c_int) -> c_int);
+thunk!(MPI_Add_error_string(v errorcode: c_int, v string: *const c_char) -> c_int);
 thunk!(MPI_Aint_add(v base: MPI_Aint, v disp: MPI_Aint) -> MPI_Aint);
 thunk!(MPI_Aint_diff(v addr1: MPI_Aint, v addr2: MPI_Aint) -> MPI_Aint);
 thunk!(MPI_Allgatherv(v sendbuf: *const c_void, v sendcount: c_int, h sendtype, v recvbuf: *mut c_void, v recvcounts: *const c_int, v displs: *const c_int, h recvtype, h comm) -> c_int);
@@ -20,8 +23,10 @@ thunk!(MPI_Cart_coords(h comm, v rank: c_int, v maxdims: c_int, v coords: *mut c
 thunk!(MPI_Cart_get(h comm, v maxdims: c_int, v dims: *mut c_int, v periods: *mut c_int, v coords: *mut c_int) -> c_int);
 thunk!(MPI_Cart_map(h comm, v ndims: c_int, v dims: *const c_int, v periods: *const c_int, v newrank: *mut c_int) -> c_int);
 thunk!(MPI_Cart_rank(h comm, v coords: *const c_int, v rank: *mut c_int) -> c_int);
+thunk!(MPI_Cart_shift(h comm, v direction: c_int, v disp: c_int, v rank_source: *mut c_int, v rank_dest: *mut c_int) -> c_int);
 thunk!(MPI_Cartdim_get(h comm, v ndims: *mut c_int) -> c_int);
 thunk!(MPI_Close_port(v port_name: *const c_char) -> c_int);
+thunk!(MPI_Comm_call_errhandler(h comm, v errorcode: c_int) -> c_int);
 thunk!(MPI_Comm_delete_attr(h comm, v comm_keyval: c_int) -> c_int);
 thunk!(MPI_Comm_free_keyval(v comm_keyval: *mut c_int) -> c_int);
 thunk!(MPI_Comm_get_name(h comm, v comm_name: *mut c_char, v resultlen: *mut c_int) -> c_int);
@@ -34,9 +39,12 @@ thunk!(MPI_Compare_and_swap(v origin_addr: *const c_void, v compare_addr: *const
 thunk!(MPI_Dims_create(v nnodes: c_int, v ndims: c_int, v dims: *mut c_int) -> c_int);
 thunk!(MPI_Dist_graph_neighbors(h comm, v maxindeegree: c_int, v sources: *mut c_int, v wourceweights: *mut c_int, v maxoutdegree: c_int, v destinations: *mut c_int, v destweights: *mut c_int) -> c_int);
 thunk!(MPI_Dist_graph_neighbors_count(h comm, v indegree: *mut c_int, v outdegree: *mut c_int, v weighted: *mut c_int) -> c_int);
+thunk!(MPI_Error_class(v errorcode: c_int, v errorclass: *mut c_int) -> c_int);
 thunk!(MPI_Exscan(v sendbuf: *const c_void, v recvbuf: *mut c_void, v count: c_int, h datatype, h op, h comm) -> c_int);
 thunk!(MPI_Fetch_and_op(v origin_addr: *const c_void, v result_addr: *mut c_void, h datatype, v target_rank: c_int, v target_disp: MPI_Aint, h op, h win) -> c_int);
+thunk!(MPI_File_call_errhandler(h file, v errorcode: c_int) -> c_int);
 thunk!(MPI_File_delete(v filename: *const c_char, h info) -> c_int);
+thunk!(MPI_File_get_amode(h fh, v amode: *mut c_int) -> c_int);
 thunk!(MPI_File_get_atomicity(h fh, v flag: *mut c_int) -> c_int);
 thunk!(MPI_File_get_byte_offset(h fh, v offset: MPI_Offset, v disp: *mut MPI_Offset) -> c_int);
 thunk!(MPI_File_get_position(h fh, v offset: *mut MPI_Offset) -> c_int);
@@ -73,8 +81,10 @@ thunk!(MPI_Graph_neighbors(h comm, v rank: c_int, v maxneighbors: c_int, v neigh
 thunk!(MPI_Graph_neighbors_count(h comm, v rank: c_int, v nneighbors: *mut c_int) -> c_int);
 thunk!(MPI_Graphdims_get(h comm, v nnodes: *mut c_int, v nedges: *mut c_int) -> c_int);
 thunk!(MPI_Grequest_complete(h request) -> c_int);
+thunk!(MPI_Group_compare(h group1, h group2, v result: *mut c_int) -> c_int);
 thunk!(MPI_Group_rank(h group, v rank: *mut c_int) -> c_int);
 thunk!(MPI_Group_size(h group, v size: *mut c_int) -> c_int);
+thunk!(MPI_Group_translate_ranks(h group1, v n: c_int, v ranks1: *const c_int, h group2, v ranks2: *mut c_int) -> c_int);
 thunk!(MPI_Info_delete(h info, v key: *const c_char) -> c_int);
 thunk!(MPI_Info_get(h info, v key: *const c_char, v valuelen: c_int, v value: *mut c_char, v flag: *mut c_int) -> c_int);
 thunk!(MPI_Info_get_nkeys(h info, v nkeys: *mut c_int) -> c_int);
@@ -104,9 +114,11 @@ thunk!(MPI_Scatter(v sendbuf: *const c_void, v sendcount: c_int, h sendtype, v r
 thunk!(MPI_Scatterv(v sendbuf: *const c_void, v sendcounts: *const c_int, v displs: *const c_int, h sendtype, v recvbuf: *mut c_void, v recvcount: c_int, h recvtype, v root: c_int, h comm) -> c_int);
 thunk!(MPI_Ssend(v buf: *const c_void, v count: c_int, h datatype, v dest: c_int, v tag: c_int, h comm) -> c_int);
 thunk!(MPI_Test_cancelled(cs status, v flag: *mut c_int) -> c_int);
+thunk!(MPI_Topo_test(h comm, v status: *mut c_int) -> c_int);
 thunk!(MPI_Type_delete_attr(h type_, v type_keyval: c_int) -> c_int);
 thunk!(MPI_Type_free_keyval(v type_keyval: *mut c_int) -> c_int);
 thunk!(MPI_Type_get_attr(h type_, v type_keyval: c_int, v attribute_val: *mut c_void, v flag: *mut c_int) -> c_int);
+thunk!(MPI_Type_get_envelope(h datatype, v num_integers: *mut c_int, v num_addresses: *mut c_int, v num_datatypes: *mut c_int, v combiner: *mut c_int) -> c_int);
 thunk!(MPI_Type_get_extent(h datatype, v lb: *mut MPI_Aint, v extent: *mut MPI_Aint) -> c_int);
 thunk!(MPI_Type_get_extent_x(h datatype, v lb: *mut MPI_Count, v extent: *mut MPI_Count) -> c_int);
 thunk!(MPI_Type_get_name(h type_, v type_name: *mut c_char, v resultlen: *mut c_int) -> c_int);
@@ -120,9 +132,11 @@ thunk!(MPI_Unpack(v inbuf: *const c_void, v insize: c_int, v position: *mut c_in
 thunk!(MPI_Unpack_external(v datarep: *const c_char, v inbuf: *const c_void, v insize: MPI_Aint, v position: *mut MPI_Aint, v outbuf: *mut c_void, v outcount: c_int, h datatype) -> c_int);
 thunk!(MPI_Unpublish_name(v service_name: *const c_char, h info, v port_name: *const c_char) -> c_int);
 thunk!(MPI_Win_attach(h win, v base: *mut c_void, v size: MPI_Aint) -> c_int);
+thunk!(MPI_Win_call_errhandler(h win, v errorcode: c_int) -> c_int);
 thunk!(MPI_Win_complete(h win) -> c_int);
 thunk!(MPI_Win_delete_attr(h win, v win_keyval: c_int) -> c_int);
 thunk!(MPI_Win_detach(h win, v base: *const c_void) -> c_int);
+thunk!(MPI_Win_fence(v assert: c_int, h win) -> c_int);
 thunk!(MPI_Win_flush(v rank: c_int, h win) -> c_int);
 thunk!(MPI_Win_flush_all(h win) -> c_int);
 thunk!(MPI_Win_flush_local(v rank: c_int, h win) -> c_int);
@@ -130,11 +144,15 @@ thunk!(MPI_Win_flush_local_all(h win) -> c_int);
 thunk!(MPI_Win_free_keyval(v win_keyval: *mut c_int) -> c_int);
 thunk!(MPI_Win_get_attr(h win, v win_keyval: c_int, v attribute_val: *mut c_void, v flag: *mut c_int) -> c_int);
 thunk!(MPI_Win_get_name(h win, v win_name: *mut c_char, v resultlen: *mut c_int) -> c_int);
+thunk!(MPI_Win_lock(v lock_type: c_int, v rank: c_int, v assert: c_int, h win) -> c_int);
+thunk!(MPI_Win_lock_all(v assert: c_int, h win) -> c_int);
+thunk!(MPI_Win_post(h group, v assert: c_int, h win) -> c_int);
 thunk!(MPI_Win_set_attr(h win, v win_keyval: c_int, v attribute_val: *mut c_void) -> c_int);
 thunk!(MPI_Win_set_errhandler(h win, h errhandler) -> c_int);
 thunk!(MPI_Win_set_info(h win, h info) -> c_int);
 thunk!(MPI_Win_set_name(h win, v win_name: *const c_char) -> c_int);
 thunk!(MPI_Win_shared_query(h win, v rank: c_int, v size: *mut MPI_Aint, v disp_unit: *mut c_int, v baseptr: *mut c_void) -> c_int);
+thunk!(MPI_Win_start(h group, v assert: c_int, h win) -> c_int);
 thunk!(MPI_Win_sync(h win) -> c_int);
 thunk!(MPI_Win_test(h win, v flag: *mut c_int) -> c_int);
 thunk!(MPI_Win_unlock(v rank: c_int, h win) -> c_int);

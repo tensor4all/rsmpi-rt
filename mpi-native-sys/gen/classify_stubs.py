@@ -43,31 +43,6 @@ REFUSE = {
     "MPI_Type_hindexed": "removed MPI-1 name",
     "MPI_Type_struct": "removed MPI-1 name",
     "MPI_Handler_function": "removed MPI-1 name",
-    **{n: "removed MPI-1 name (deleted in MPI-3.0)" for n in (
-        "RSMPI_DUP_FN", "RSMPI_DUP_FN_fn", "RSMPI_NULL_COPY_FN", "RSMPI_NULL_COPY_FN_fn",
-        "RSMPI_NULL_DELETE_FN", "RSMPI_NULL_DELETE_FN_fn", "RSMPI_COMBINER_HINDEXED",
-        "RSMPI_COMBINER_HINDEXED_fn", "RSMPI_COMBINER_HVECTOR", "RSMPI_COMBINER_HVECTOR_fn",
-        "RSMPI_COMBINER_STRUCT", "RSMPI_COMBINER_STRUCT_fn")},
-}
-
-# Otherwise-mechanical functions whose int arguments/outputs can hold per-family constant values.
-OUTPUT_SENTINELS = {
-    "MPI_Cart_shift": "outputs may be MPI_PROC_NULL, whose value differs per family",
-    "MPI_Group_translate_ranks": "outputs may be MPI_UNDEFINED/MPI_PROC_NULL, per-family values",
-    "MPI_Group_compare": "result is an MPI_IDENT/MPI_SIMILAR/... enum with per-family values",
-    "MPI_Topo_test": "result is an MPI_CART/MPI_GRAPH/... enum with per-family values",
-    "MPI_Type_get_envelope": "combiner output is an MPI_COMBINER_* enum with per-family values",
-    "MPI_Error_class": "error class output is an MPI_ERR_* value, per-family numbering",
-    "MPI_Win_lock": "lock_type and assert are per-family constants (MPI_LOCK_*, MPI_MODE_*)",
-    "MPI_Win_lock_all": "assert is a per-family MPI_MODE_* constant",
-    "MPI_Win_fence": "assert is a per-family MPI_MODE_* constant",
-    "MPI_Win_post": "assert is a per-family MPI_MODE_* constant",
-    "MPI_Win_start": "assert is a per-family MPI_MODE_* constant",
-    "MPI_File_get_amode": "amode output is a per-family MPI_MODE_* bit set",
-    "MPI_Comm_call_errhandler": "errorcode is a per-family MPI_ERR_* value",
-    "MPI_File_call_errhandler": "errorcode is a per-family MPI_ERR_* value",
-    "MPI_Win_call_errhandler": "errorcode is a per-family MPI_ERR_* value",
-    "MPI_Add_error_string": "errorcode is a per-family MPI_ERR_* value",
 }
 
 # Sentinel-carrying pointer arguments, by parameter name.
@@ -139,13 +114,13 @@ def analyze(name, kind, argstr, ret):
     if name.startswith("RSMPI_"):
         if name in REFUSE:
             return "refuse-candidate", REFUSE[name], flags, {}
+        if re.match(r"RSMPI_(DUP_FN|NULL_COPY_FN|NULL_DELETE_FN)(_fn)?$", name):
+            return "constant", "RSMPI_* accessor, not a libmpi call (deprecated MPI-1 attribute callback, still defined by MPICH and Open MPI)", flags, {}
         return "constant", "RSMPI_* accessor, not a libmpi call", flags, {}
     if name in REFUSE:
         return "refuse-candidate", REFUSE[name], flags, {}
     if name.startswith("MPIX_"):
         return "other", "MPIX extension, not exported by every library (a missing symbol must stay an UnsupportedMpiCall stub)", flags, {}
-    if name in OUTPUT_SENTINELS:
-        return "other", OUTPUT_SENTINELS[name], flags, {}
     reasons = {}
 
     def note(b, r):

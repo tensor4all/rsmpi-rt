@@ -87,7 +87,9 @@ header = (
     "//\n"
     "// Pointer sentinels (MPI_IN_PLACE, MPI_BOTTOM, MPI_UNWEIGHTED, ...) are passed through\n"
     "// untranslated: the safe layer never passes one and the sentinel accessors stay stubs until\n"
-    "// per-family translation is designed.\n\n"
+    "// per-family translation is designed. Integer constants (MPI_PROC_NULL, MPI_ERR_*, MPI_MODE_*,\n"
+    "// MPI_COMBINER_*, ...) pass through untranslated because the RSMPI_* accessors already return\n"
+    "// the identified family's values.\n\n"
 )
 (out_dir / "generated_thunks.rs").write_text(rustfmt(header + "\n".join(thunks) + "\n"))
 (out_dir / "stubs.rs").write_text(rustfmt(out.getvalue()))

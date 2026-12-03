@@ -375,6 +375,14 @@ fn generated_thunks(comm: &SimpleCommunicator) {
     let name = mpi::environment::processor_name().expect("processor name is UTF-8");
     assert!(!name.is_empty(), "processor name");
 
+    // MPI_Error_class: the class of the success code is the success code.
+    let mut class: Count = -1;
+    check(
+        unsafe { ffi::MPI_Error_class(ffi::RSMPI_SUCCESS(), &mut class) },
+        "MPI_Error_class",
+    );
+    assert_eq!(class, ffi::RSMPI_SUCCESS(), "error class of success");
+
     // MPI_Dims_create: 12 ranks over two free dimensions, and one pinned dimension.
     let mut dims = [0 as Count; 2];
     check(
