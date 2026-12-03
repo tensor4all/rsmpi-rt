@@ -3,9 +3,13 @@
 //
 // Pointer sentinels (MPI_IN_PLACE, MPI_BOTTOM, MPI_UNWEIGHTED, ...) are passed through
 // untranslated: the safe layer never passes one and the sentinel accessors stay stubs until
-// per-family translation is designed. Integer constants (MPI_PROC_NULL, MPI_ERR_*, MPI_MODE_*,
-// MPI_COMBINER_*, ...) pass through untranslated because the RSMPI_* accessors already return
-// the identified family's values.
+// per-family translation is designed.
+//
+// Integer constants (MPI_PROC_NULL, MPI_ERR_*, MPI_MODE_*, MPI_COMBINER_*, ...) also pass
+// through untranslated, because the RSMPI_* accessors already return the identified
+// family's values; callers must take them from those accessors, never hard-code them.
+// Several accessors these thunks need (MPI_MODE_*, MPI_LOCK_*, MPI_SEEK_*, MPI_COMBINER_*,
+// MPI_ROOT, ...) are still stubs, so such calls panic at the accessor until the constants PR.
 
 thunk!(MPI_Accumulate(v origin_addr: *const c_void, v origin_count: c_int, h origin_datatype, v target_rank: c_int, v target_disp: MPI_Aint, v target_count: c_int, h target_datatype, h op, h win) -> c_int);
 thunk!(MPI_Add_error_class(v errorclass: *mut c_int) -> c_int);
@@ -40,30 +44,6 @@ thunk!(MPI_Dist_graph_neighbors_count(h comm, v indegree: *mut c_int, v outdegre
 thunk!(MPI_Error_class(v errorcode: c_int, v errorclass: *mut c_int) -> c_int);
 thunk!(MPI_Exscan(v sendbuf: *const c_void, v recvbuf: *mut c_void, v count: c_int, h datatype, h op, h comm) -> c_int);
 thunk!(MPI_Fetch_and_op(v origin_addr: *const c_void, v result_addr: *mut c_void, h datatype, v target_rank: c_int, v target_disp: MPI_Aint, h op, h win) -> c_int);
-thunk!(MPI_File_call_errhandler(h file, v errorcode: c_int) -> c_int);
-thunk!(MPI_File_delete(v filename: *const c_char, h info) -> c_int);
-thunk!(MPI_File_get_amode(h fh, v amode: *mut c_int) -> c_int);
-thunk!(MPI_File_get_atomicity(h fh, v flag: *mut c_int) -> c_int);
-thunk!(MPI_File_get_byte_offset(h fh, v offset: MPI_Offset, v disp: *mut MPI_Offset) -> c_int);
-thunk!(MPI_File_get_position(h fh, v offset: *mut MPI_Offset) -> c_int);
-thunk!(MPI_File_get_position_shared(h fh, v offset: *mut MPI_Offset) -> c_int);
-thunk!(MPI_File_get_size(h fh, v size: *mut MPI_Offset) -> c_int);
-thunk!(MPI_File_get_type_extent(h fh, h datatype, v extent: *mut MPI_Aint) -> c_int);
-thunk!(MPI_File_preallocate(h fh, v size: MPI_Offset) -> c_int);
-thunk!(MPI_File_read_all_begin(h fh, v buf: *mut c_void, v count: c_int, h datatype) -> c_int);
-thunk!(MPI_File_read_at_all_begin(h fh, v offset: MPI_Offset, v buf: *mut c_void, v count: c_int, h datatype) -> c_int);
-thunk!(MPI_File_read_ordered_begin(h fh, v buf: *mut c_void, v count: c_int, h datatype) -> c_int);
-thunk!(MPI_File_seek(h fh, v offset: MPI_Offset, v whence: c_int) -> c_int);
-thunk!(MPI_File_seek_shared(h fh, v offset: MPI_Offset, v whence: c_int) -> c_int);
-thunk!(MPI_File_set_atomicity(h fh, v flag: c_int) -> c_int);
-thunk!(MPI_File_set_errhandler(h file, h errhandler) -> c_int);
-thunk!(MPI_File_set_info(h fh, h info) -> c_int);
-thunk!(MPI_File_set_size(h fh, v size: MPI_Offset) -> c_int);
-thunk!(MPI_File_set_view(h fh, v disp: MPI_Offset, h etype, h filetype, v datarep: *const c_char, h info) -> c_int);
-thunk!(MPI_File_sync(h fh) -> c_int);
-thunk!(MPI_File_write_all_begin(h fh, v buf: *const c_void, v count: c_int, h datatype) -> c_int);
-thunk!(MPI_File_write_at_all_begin(h fh, v offset: MPI_Offset, v buf: *const c_void, v count: c_int, h datatype) -> c_int);
-thunk!(MPI_File_write_ordered_begin(h fh, v buf: *const c_void, v count: c_int, h datatype) -> c_int);
 thunk!(MPI_Free_mem(v base: *mut c_void) -> c_int);
 thunk!(MPI_Gather(v sendbuf: *const c_void, v sendcount: c_int, h sendtype, v recvbuf: *mut c_void, v recvcount: c_int, h recvtype, v root: c_int, h comm) -> c_int);
 thunk!(MPI_Gatherv(v sendbuf: *const c_void, v sendcount: c_int, h sendtype, v recvbuf: *mut c_void, v recvcounts: *const c_int, v displs: *const c_int, h recvtype, v root: c_int, h comm) -> c_int);

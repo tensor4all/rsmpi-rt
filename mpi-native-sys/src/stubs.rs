@@ -258,6 +258,10 @@ pub unsafe fn MPI_File_c2f(file: MPI_File) -> MPI_Fint {
     crate::stub("MPI_File_c2f")
 }
 
+pub unsafe fn MPI_File_call_errhandler(file: MPI_File, errorcode: c_int) -> c_int {
+    crate::stub("MPI_File_call_errhandler")
+}
+
 pub unsafe fn MPI_File_close(fh: *mut MPI_File) -> c_int {
     crate::stub("MPI_File_close")
 }
@@ -269,8 +273,28 @@ pub unsafe fn MPI_File_create_errhandler(
     crate::stub("MPI_File_create_errhandler")
 }
 
+pub unsafe fn MPI_File_delete(filename: *const c_char, info: MPI_Info) -> c_int {
+    crate::stub("MPI_File_delete")
+}
+
 pub unsafe fn MPI_File_f2c(file: MPI_Fint) -> MPI_File {
     crate::stub("MPI_File_f2c")
+}
+
+pub unsafe fn MPI_File_get_amode(fh: MPI_File, amode: *mut c_int) -> c_int {
+    crate::stub("MPI_File_get_amode")
+}
+
+pub unsafe fn MPI_File_get_atomicity(fh: MPI_File, flag: *mut c_int) -> c_int {
+    crate::stub("MPI_File_get_atomicity")
+}
+
+pub unsafe fn MPI_File_get_byte_offset(
+    fh: MPI_File,
+    offset: MPI_Offset,
+    disp: *mut MPI_Offset,
+) -> c_int {
+    crate::stub("MPI_File_get_byte_offset")
 }
 
 pub unsafe fn MPI_File_get_errhandler(file: MPI_File, errhandler: *mut MPI_Errhandler) -> c_int {
@@ -283,6 +307,26 @@ pub unsafe fn MPI_File_get_group(fh: MPI_File, group: *mut MPI_Group) -> c_int {
 
 pub unsafe fn MPI_File_get_info(fh: MPI_File, info_used: *mut MPI_Info) -> c_int {
     crate::stub("MPI_File_get_info")
+}
+
+pub unsafe fn MPI_File_get_position(fh: MPI_File, offset: *mut MPI_Offset) -> c_int {
+    crate::stub("MPI_File_get_position")
+}
+
+pub unsafe fn MPI_File_get_position_shared(fh: MPI_File, offset: *mut MPI_Offset) -> c_int {
+    crate::stub("MPI_File_get_position_shared")
+}
+
+pub unsafe fn MPI_File_get_size(fh: MPI_File, size: *mut MPI_Offset) -> c_int {
+    crate::stub("MPI_File_get_size")
+}
+
+pub unsafe fn MPI_File_get_type_extent(
+    fh: MPI_File,
+    datatype: MPI_Datatype,
+    extent: *mut MPI_Aint,
+) -> c_int {
+    crate::stub("MPI_File_get_type_extent")
 }
 
 pub unsafe fn MPI_File_get_view(
@@ -409,6 +453,10 @@ pub unsafe fn MPI_File_open(
     crate::stub("MPI_File_open")
 }
 
+pub unsafe fn MPI_File_preallocate(fh: MPI_File, size: MPI_Offset) -> c_int {
+    crate::stub("MPI_File_preallocate")
+}
+
 pub unsafe fn MPI_File_read(
     fh: MPI_File,
     buf: *mut c_void,
@@ -427,6 +475,15 @@ pub unsafe fn MPI_File_read_all(
     status: *mut MPI_Status,
 ) -> c_int {
     crate::stub("MPI_File_read_all")
+}
+
+pub unsafe fn MPI_File_read_all_begin(
+    fh: MPI_File,
+    buf: *mut c_void,
+    count: c_int,
+    datatype: MPI_Datatype,
+) -> c_int {
+    crate::stub("MPI_File_read_all_begin")
 }
 
 pub unsafe fn MPI_File_read_all_end(
@@ -459,6 +516,16 @@ pub unsafe fn MPI_File_read_at_all(
     crate::stub("MPI_File_read_at_all")
 }
 
+pub unsafe fn MPI_File_read_at_all_begin(
+    fh: MPI_File,
+    offset: MPI_Offset,
+    buf: *mut c_void,
+    count: c_int,
+    datatype: MPI_Datatype,
+) -> c_int {
+    crate::stub("MPI_File_read_at_all_begin")
+}
+
 pub unsafe fn MPI_File_read_at_all_end(
     fh: MPI_File,
     buf: *mut c_void,
@@ -475,6 +542,15 @@ pub unsafe fn MPI_File_read_ordered(
     status: *mut MPI_Status,
 ) -> c_int {
     crate::stub("MPI_File_read_ordered")
+}
+
+pub unsafe fn MPI_File_read_ordered_begin(
+    fh: MPI_File,
+    buf: *mut c_void,
+    count: c_int,
+    datatype: MPI_Datatype,
+) -> c_int {
+    crate::stub("MPI_File_read_ordered_begin")
 }
 
 pub unsafe fn MPI_File_read_ordered_end(
@@ -495,6 +571,45 @@ pub unsafe fn MPI_File_read_shared(
     crate::stub("MPI_File_read_shared")
 }
 
+pub unsafe fn MPI_File_seek(fh: MPI_File, offset: MPI_Offset, whence: c_int) -> c_int {
+    crate::stub("MPI_File_seek")
+}
+
+pub unsafe fn MPI_File_seek_shared(fh: MPI_File, offset: MPI_Offset, whence: c_int) -> c_int {
+    crate::stub("MPI_File_seek_shared")
+}
+
+pub unsafe fn MPI_File_set_atomicity(fh: MPI_File, flag: c_int) -> c_int {
+    crate::stub("MPI_File_set_atomicity")
+}
+
+pub unsafe fn MPI_File_set_errhandler(file: MPI_File, errhandler: MPI_Errhandler) -> c_int {
+    crate::stub("MPI_File_set_errhandler")
+}
+
+pub unsafe fn MPI_File_set_info(fh: MPI_File, info: MPI_Info) -> c_int {
+    crate::stub("MPI_File_set_info")
+}
+
+pub unsafe fn MPI_File_set_size(fh: MPI_File, size: MPI_Offset) -> c_int {
+    crate::stub("MPI_File_set_size")
+}
+
+pub unsafe fn MPI_File_set_view(
+    fh: MPI_File,
+    disp: MPI_Offset,
+    etype: MPI_Datatype,
+    filetype: MPI_Datatype,
+    datarep: *const c_char,
+    info: MPI_Info,
+) -> c_int {
+    crate::stub("MPI_File_set_view")
+}
+
+pub unsafe fn MPI_File_sync(fh: MPI_File) -> c_int {
+    crate::stub("MPI_File_sync")
+}
+
 pub unsafe fn MPI_File_write(
     fh: MPI_File,
     buf: *const c_void,
@@ -513,6 +628,15 @@ pub unsafe fn MPI_File_write_all(
     status: *mut MPI_Status,
 ) -> c_int {
     crate::stub("MPI_File_write_all")
+}
+
+pub unsafe fn MPI_File_write_all_begin(
+    fh: MPI_File,
+    buf: *const c_void,
+    count: c_int,
+    datatype: MPI_Datatype,
+) -> c_int {
+    crate::stub("MPI_File_write_all_begin")
 }
 
 pub unsafe fn MPI_File_write_all_end(
@@ -545,6 +669,16 @@ pub unsafe fn MPI_File_write_at_all(
     crate::stub("MPI_File_write_at_all")
 }
 
+pub unsafe fn MPI_File_write_at_all_begin(
+    fh: MPI_File,
+    offset: MPI_Offset,
+    buf: *const c_void,
+    count: c_int,
+    datatype: MPI_Datatype,
+) -> c_int {
+    crate::stub("MPI_File_write_at_all_begin")
+}
+
 pub unsafe fn MPI_File_write_at_all_end(
     fh: MPI_File,
     buf: *const c_void,
@@ -561,6 +695,15 @@ pub unsafe fn MPI_File_write_ordered(
     status: *mut MPI_Status,
 ) -> c_int {
     crate::stub("MPI_File_write_ordered")
+}
+
+pub unsafe fn MPI_File_write_ordered_begin(
+    fh: MPI_File,
+    buf: *const c_void,
+    count: c_int,
+    datatype: MPI_Datatype,
+) -> c_int {
+    crate::stub("MPI_File_write_ordered_begin")
 }
 
 pub unsafe fn MPI_File_write_ordered_end(
