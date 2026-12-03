@@ -19,7 +19,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mpi_package: [libmpich-dev, libopenmpi-dev]
+        include:
+          - mpi_package: libmpich-dev
+            family: mpich-abi
+          - mpi_package: libopenmpi-dev
+            family: openmpi-abi
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -28,4 +32,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ${{ matrix.mpi_package }}
       - name: Native scenarios
+        env:
+          # Fail if the loader resolves another family than this leg installed.
+          RSMPI_NATIVE_EXPECT_FAMILY: ${{ matrix.family }}
         run: ci/run-native-scenarios.sh

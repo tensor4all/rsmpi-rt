@@ -13,7 +13,10 @@
 //! mpiexec -n 4 target/debug/deps/native_collectives-<hash>
 //! ```
 //!
-//! `MPI_NATIVE_LIB` selects the MPI library of a standalone run. Scenarios are selected by
+//! `MPI_NATIVE_LIB` selects the MPI library of a standalone run. `RSMPI_NATIVE_EXPECT_FAMILY`
+//! (`mpich-abi`, `openmpi-abi` or `standard-abi`) makes the run fail unless the loader resolved
+//! that family, and turns "no MPI library found" from a skip into a failure; CI sets it per
+//! matrix leg so a leg cannot silently exercise another MPI. Scenarios are selected by
 //! name through the command-line arguments or `RSMPI_NATIVE_SCENARIOS` (comma-separated);
 //! by default all run. A scenario that reaches a stub is reported as `STUB` and fails the
 //! run, so the list doubles as the record of what is still missing.
@@ -43,16 +46,28 @@ const SCENARIOS: &[(&str, Scenario)] = &[
 ];
 
 fn main() {
-    // Skip only when no MPI library can be found at all; every other loader error is a
-    // real failure.
+    let expected_family = std::env::var("RSMPI_NATIVE_EXPECT_FAMILY")
+        .ok()
+        .filter(|f| !f.is_empty());
+    // Skip only when no MPI library can be found at all and no family is expected; every
+    // other loader error is a real failure.
     let library = match ffi::loader::standalone() {
         Ok(library) => library,
-        Err(error) if error.is_not_found() => {
+        Err(error) if error.is_not_found() && expected_family.is_none() => {
             println!("no MPI library found ({error}); skipping the native collective scenarios");
             return;
         }
         Err(error) => panic!("{error}"),
     };
+    if let Some(expected) = &expected_family {
+        assert_eq!(
+            library.family.name(),
+            expected,
+            "the loader resolved {} ({}), not the expected family",
+            library.path,
+            library.family.name()
+        );
+    }
 
     let selected = selected_scenarios();
 

@@ -9,6 +9,9 @@
 #   MPIEXEC          launcher to use (default: mpiexec)
 #   MPI_NATIVE_LIB   path of the MPI library to load, e.g. a user-local MPICH; unset means the
 #                    soname search finds the system library
+#   RSMPI_NATIVE_EXPECT_FAMILY
+#                    mpich-abi, openmpi-abi or standard-abi: the scenarios fail unless the
+#                    loader resolved this family (and when no library is found at all)
 
 set -e
 
@@ -40,7 +43,7 @@ if [ -z "${binary}" ] || [ ! -x "${binary}" ]; then
   exit 1
 fi
 echo "scenario binary: ${binary}"
-echo "launcher: ${MPIEXEC}; MPI_NATIVE_LIB=${MPI_NATIVE_LIB:-<unset>}"
+echo "launcher: ${MPIEXEC}; MPI_NATIVE_LIB=${MPI_NATIVE_LIB:-<unset>}; RSMPI_NATIVE_EXPECT_FAMILY=${RSMPI_NATIVE_EXPECT_FAMILY:-<unset>}"
 
 for n in 2 4; do
   echo "--- ${MPIEXEC} -n ${n}"
