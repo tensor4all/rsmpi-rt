@@ -611,7 +611,7 @@ pub trait Communicator: sealed::AsHandle {
         // Zero-initialized buffer and length: the library writes only the name and its NUL, and
         // on an MPI error (with MPI_ERRORS_RETURN) it may write nothing, which decodes to an
         // empty string, defined behaviour.
-        let mut buf = [0 as c_char; ffi::RSMPI_MAX_OBJECT_NAME];
+        let mut buf: [c_char; ffi::RSMPI_MAX_OBJECT_NAME] = [0; ffi::RSMPI_MAX_OBJECT_NAME];
         let mut resultlen: c_int = 0;
 
         unsafe {
