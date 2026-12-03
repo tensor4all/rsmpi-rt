@@ -31,6 +31,7 @@ use mpi::{
     collective::SystemOperation,
     datatype::{Partition, PartitionMut},
     ffi,
+    raw::AsRaw,
     topology::SimpleCommunicator,
     traits::*,
     Count,
@@ -47,6 +48,7 @@ const SCENARIOS: &[(&str, Scenario)] = &[
     ("all_gather", all_gather),
     ("immediate_probe", immediate_probe),
     ("all_to_all_varcount", all_to_all_varcount),
+    ("generated_thunks", generated_thunks),
 ];
 
 fn main() {
@@ -356,4 +358,122 @@ fn all_to_all_varcount(comm: &SimpleCommunicator) {
         comm.all_to_all_varcount_into(&send_partition, &mut recv_partition);
     }
     assert_eq!(recv, expected, "all_to_all_varcount f64");
+}
+
+/// Thunks emitted by `gen/gen_stubs.py` (`src/generated_thunks.rs`): names, process and type
+/// queries, `MPI_Aint` arithmetic, and the rooted collectives, with plain buffers only.
+fn generated_thunks(comm: &SimpleCommunicator) {
+    let size = comm.size();
+    let rank = comm.rank();
+
+    // MPI_Comm_set_name / MPI_Comm_get_name on a communicator of its own.
+    let dup = comm.duplicate();
+    dup.set_name("native-generated-thunks");
+    assert_eq!(dup.get_name(), "native-generated-thunks", "comm name");
+
+    // MPI_Get_processor_name.
+    let name = mpi::environment::processor_name().expect("processor name is UTF-8");
+    assert!(!name.is_empty(), "processor name");
+
+    // MPI_Dims_create: 12 ranks over two free dimensions, and one pinned dimension.
+    let mut dims = [0 as Count; 2];
+    check(
+        unsafe { ffi::MPI_Dims_create(12, 2, dims.as_mut_ptr()) },
+        "MPI_Dims_create",
+    );
+    assert_eq!(dims, [4, 3], "dims_create free");
+    let mut dims = [0 as Count, 2];
+    check(
+        unsafe { ffi::MPI_Dims_create(12, 2, dims.as_mut_ptr()) },
+        "MPI_Dims_create",
+    );
+    assert_eq!(dims, [6, 2], "dims_create pinned");
+
+    // MPI_Type_size, MPI_Type_size_x, MPI_Type_get_extent on carried datatypes.
+    let f64_type = f64::equivalent_datatype().as_raw();
+    let i32_type = i32::equivalent_datatype().as_raw();
+    let mut bytes: Count = 0;
+    check(
+        unsafe { ffi::MPI_Type_size(f64_type, &mut bytes) },
+        "MPI_Type_size",
+    );
+    assert_eq!(bytes, 8, "size of f64");
+    let mut bytes_x: ffi::MPI_Count = 0;
+    check(
+        unsafe { ffi::MPI_Type_size_x(i32_type, &mut bytes_x) },
+        "MPI_Type_size_x",
+    );
+    assert_eq!(bytes_x, 4, "size_x of i32");
+    let (mut lb, mut extent): (ffi::MPI_Aint, ffi::MPI_Aint) = (-1, -1);
+    check(
+        unsafe { ffi::MPI_Type_get_extent(f64_type, &mut lb, &mut extent) },
+        "MPI_Type_get_extent",
+    );
+    assert_eq!((lb, extent), (0, 8), "extent of f64");
+
+    // MPI_Get_address, MPI_Aint_diff, MPI_Aint_add: adjacent f64 elements are 8 bytes apart.
+    let array = [0f64; 2];
+    let (mut a0, mut a1): (ffi::MPI_Aint, ffi::MPI_Aint) = (0, 0);
+    unsafe {
+        check(
+            ffi::MPI_Get_address(&array[0] as *const f64 as *const _, &mut a0),
+            "MPI_Get_address",
+        );
+        check(
+            ffi::MPI_Get_address(&array[1] as *const f64 as *const _, &mut a1),
+            "MPI_Get_address",
+        );
+        assert_eq!(ffi::MPI_Aint_diff(a1, a0), 8, "Aint_diff");
+        assert_eq!(ffi::MPI_Aint_add(a0, 8), a1, "Aint_add");
+    }
+
+    // Rooted collectives (root is the last rank, so a misplaced root fails).
+    let root = size - 1;
+    let root_process = comm.process_at_rank(root);
+    let is_root = rank == root;
+    let mine = [rank + 1, -(rank + 1)];
+
+    // MPI_Gather
+    if is_root {
+        let mut got = vec![0i32; 2 * size as usize];
+        root_process.gather_into_root(&mine[..], &mut got[..]);
+        let expected: Vec<i32> = (1..=size).flat_map(|r| [r, -r]).collect();
+        assert_eq!(got, expected, "gather");
+    } else {
+        root_process.gather_into(&mine[..]);
+    }
+
+    // MPI_Reduce with SUM
+    let total = |sign: i32| sign * size * (size + 1) / 2;
+    if is_root {
+        let mut sum = [0i32; 2];
+        root_process.reduce_into_root(&mine[..], &mut sum[..], SystemOperation::sum());
+        assert_eq!(sum, [total(1), total(-1)], "reduce");
+    } else {
+        root_process.reduce_into(&mine[..], SystemOperation::sum());
+    }
+
+    // MPI_Scatter
+    let mut piece = [0i32; 2];
+    if is_root {
+        let all: Vec<i32> = (0..size).flat_map(|r| [100 * r, 100 * r + 1]).collect();
+        root_process.scatter_into_root(&all[..], &mut piece[..]);
+    } else {
+        root_process.scatter_into(&mut piece[..]);
+    }
+    assert_eq!(piece, [100 * rank, 100 * rank + 1], "scatter");
+
+    // MPI_Scan and MPI_Exscan with SUM over rank + 1.
+    let mut scanned = 0i32;
+    comm.scan_into(&(rank + 1), &mut scanned, SystemOperation::sum());
+    assert_eq!(scanned, (rank + 1) * (rank + 2) / 2, "scan");
+    if rank > 0 {
+        let mut ex = 0i32;
+        comm.exclusive_scan_into(&(rank + 1), &mut ex, SystemOperation::sum());
+        assert_eq!(ex, rank * (rank + 1) / 2, "exscan");
+    } else {
+        // The result on rank 0 is undefined by the standard; only participate.
+        let mut ex = 0i32;
+        comm.exclusive_scan_into(&1, &mut ex, SystemOperation::sum());
+    }
 }

@@ -112,30 +112,21 @@ mod tests {
             // Neighbours of `MPI_Allreduce`.
             "PROD_fn" => RSMPI_PROD_fn(),
             "LAND_fn" => RSMPI_LAND_fn(),
-            "Reduce" => MPI_Reduce(std::ptr::null(), std::ptr::null_mut(), 0, 0, 0, 0, 0),
             "Iallreduce" => MPI_Iallreduce(
                 std::ptr::null(), std::ptr::null_mut(), 0, 0, 0, 0, std::ptr::null_mut(),
-            ),
-            "Reduce_scatter" => MPI_Reduce_scatter(
-                std::ptr::null(), std::ptr::null_mut(), std::ptr::null(), 0, 0, 0,
             ),
             // Neighbours of `MPI_Bcast`.
             "Ibcast" => MPI_Ibcast(std::ptr::null_mut(), 0, 0, 0, 0, std::ptr::null_mut()),
             // Neighbours of `MPI_Allgather`.
-            "Allgatherv" => MPI_Allgatherv(
-                std::ptr::null(), 0, 0, std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), 0, 0,
-            ),
             "Iallgather" => MPI_Iallgather(
                 std::ptr::null(), 0, 0, std::ptr::null_mut(), 0, 0, 0, std::ptr::null_mut(),
             ),
-            "Gather" => MPI_Gather(std::ptr::null(), 0, 0, std::ptr::null_mut(), 0, 0, 0, 0),
             // Neighbours of `MPI_Iprobe`: `MPI_Probe` is deferred, not carried.
             "Probe" => MPI_Probe(0, 0, 0, std::ptr::null_mut()),
             "Improbe" => MPI_Improbe(
                 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(),
             ),
             // Neighbours of `MPI_Alltoallv`.
-            "Alltoall" => MPI_Alltoall(std::ptr::null(), 0, 0, std::ptr::null_mut(), 0, 0, 0),
             "Alltoallw" => MPI_Alltoallw(
                 std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(),
                 std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), 0,
