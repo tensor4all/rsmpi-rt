@@ -89,6 +89,28 @@ MPICH encodes the size of several datatypes in its handle, and `configure` decid
 C `short`/`int`/`long` types). The MPICH table pins the values of an LP64 Linux build with
 default-kind `gfortran`; on an MPICH built without Fortran, with `-fdefault-integer-8` or with
 another `long double`, those accessors return handles that library does not have.
+
+**Support floor for the datatype table.** The MPICH-ABI table is supported for an MPICH (or an
+MPICH-family library such as Intel MPI) built as an LP64 Linux `configure` with the default Fortran
+support (`gfortran`, default-kind integers), the default `long double` and `wchar_t`. There is no
+load-time check: on any other build, using a datatype the library does not have is an MPI error
+from that library (not undefined behaviour), raised at the first call that uses the handle. A
+probe would itself be an MPI error under `MPI_ERRORS_ARE_FATAL`, which a host usually keeps, so
+it would abort the job; the backend does not probe. Only the build named above is tested.
+
+**What the datatype table does not exercise.** The scenarios and `ci/run-native-scenarios.sh` run
+on the distribution packages of the CI image (MPICH and Open MPI 5.x on `ubuntu-latest`). These
+are not run by any lane:
+
+* The MPI 5.0 standard-ABI values: checked against the header of `mpi-forum/mpi-abi-stubs`
+  `d224b2bf` only; no library of that ABI is run.
+* Open MPI 4.x: the symbols are checked against source and a binary by hand, not by a lane.
+* Intel MPI and other MPICH-family libraries: header values only.
+* An MPICH built without Fortran, with `-fdefault-integer-8`, or with another `long double` or
+  `wchar_t` (the floor above).
+* `MPI_LONG_DOUBLE_INT`, `MPI_LONG_DOUBLE`, `MPI_C_LONG_DOUBLE_COMPLEX` and
+  `MPI_CXX_LONG_DOUBLE_COMPLEX`: name and `MPI_Type_size` are checked, no reduction runs on them.
+* Platforms other than LP64 Linux.
 MPI-IO (`MPI_File_*`) is not carried: `MPI_File` is a pointer handle in MPICH. Integer constants
 pass through untranslated, so take them from the `RSMPI_*` accessors; several (`MPI_MODE_*`,
 `MPI_LOCK_*`, `MPI_SEEK_*`, `MPI_COMBINER_*`, `MPI_ROOT`, ...) are still stubs. Every other name in `ffi` is a stub that panics with an `UnsupportedMpiCall` payload and

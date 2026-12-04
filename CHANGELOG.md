@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Docs only: the README states a support floor for the MPICH datatype table (an LP64 Linux build
+with default `gfortran`, `long double` and `wchar_t`; no load-time check, because a probe would
+abort under `MPI_ERRORS_ARE_FATAL`) and lists the lanes that never run the table (standard ABI,
+Open MPI 4.x, Intel MPI, other MPICH builds, reductions on the long-double types).
+
 `thunk!` in `mpi-native-sys` has two new argument kinds for single-handle out-pointers: `ho` (only
 written) and `hio` (passed in and written back). On MPICH the handle goes through a `c_int` slot
 that is copied to the caller only when the call returns 0, so a failed call never changes the
