@@ -335,6 +335,14 @@ pub fn initialize_with_threading(threading: Threading) -> Option<(Universe, Thre
         })
     };
 
+    // The native backend's MPICH table is one `configure`'s values: ask the library once.
+    // A mismatch is a typed panic payload (`mpi_native_sys::DatatypeTableError`) rather than
+    // an MPI error at some later reduction.
+    #[cfg(feature = "mpi-native-sys-backend")]
+    if let Err(e) = ffi::check_datatype_table() {
+        std::panic::panic_any(e);
+    }
+
     // No need to check if UNIVERSE_STATE has already been set - only one thread can enter this
     // code section per MPI run thanks to the `is_initialized()` check before.
     *universe_state = Some(UniverseState {

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+The MPICH predefined-datatype table of `mpi-native-sys` is checked against the library: new
+`check_datatype_table()` compares `MPI_Type_size` of every carried datatype with the table and
+returns a typed `DatatypeTableError`; `initialize_with_threading` runs it after `MPI_Init_thread`
+(native backend, MPICH family) and panics with that error as the payload on a mismatch (an MPICH
+built without Fortran or with `-fdefault-integer-8`, for example). The support floor and the lanes
+that do not exercise the constants (standard ABI, Open MPI 4.x, Intel MPI, no reduction with
+long-double types) are stated in the `consts` module docs (#17).
+
 `thunk!` in `mpi-native-sys` has two new argument kinds for single-handle out-pointers: `ho` (only
 written) and `hio` (passed in and written back). On MPICH the handle goes through a `c_int` slot
 that is copied to the caller only when the call returns 0, so a failed call never changes the

@@ -27,6 +27,7 @@ pub mod detect;
 pub mod functions;
 pub mod loader;
 mod stubs;
+pub mod table_check;
 pub mod types;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -35,6 +36,7 @@ pub use callback_types::*;
 pub use constants::*;
 pub use functions::*;
 pub use stubs::*;
+pub use table_check::{check_datatype_table, DatatypeTableError};
 pub use types::*;
 
 /// The panic payload of a stub: the named MPI function is outside the carried surface.

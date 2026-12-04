@@ -10,6 +10,23 @@
 //! `confdb/aclocal_datatype.m4`). The MPICH table pins the values of an LP64 Linux build with
 //! default-kind `gfortran`; the pair types and `MPI_CHAR`, `MPI_BYTE`, `MPI_PACKED`,
 //! `MPI_SIGNED_CHAR` and the fixed-width integers are the same in every build.
+//!
+//! # Support floor
+//!
+//! The MPICH table supports MPICH-ABI libraries (MPICH, Intel MPI, MVAPICH, ...) configured like
+//! that: LP64 Linux, 4-byte default `INTEGER`/`REAL`, Fortran bindings present, and the platform's
+//! `long double` and 4-byte `wchar_t`. Another configuration is not supported. It is detected,
+//! not assumed: [`crate::check_datatype_table`] runs after `MPI_Init_thread` (rsmpi-rt calls it)
+//! and fails with a typed [`crate::DatatypeTableError`] naming the first datatype whose
+//! `MPI_Type_size` is an error or not the expected size.
+//!
+//! # Lanes that do not exercise these constants
+//!
+//! CI runs the constants on MPICH and Open MPI only. The standard-ABI values are checked against
+//! the `mpi-abi-stubs` header and no lane executes them; the Open MPI 4.x symbols are checked
+//! against source only; Intel MPI (same family as MPICH, same exposure) has no lane. For
+//! `MPI_LONG_DOUBLE_INT` and the long-double and complex-long-double types only the name and
+//! size are checked: no reduction runs with them.
 
 use std::os::raw::c_int;
 
@@ -507,6 +524,71 @@ impl Consts {
     }
 }
 
+impl Consts {
+    /// Every carried predefined datatype as (field name, handle, size in bytes of the C or
+    /// Fortran type it must describe). `None` is a size that differs between builds (`long
+    /// double` and what contains it): such a type only has to exist. Sizes are those of an
+    /// LP64 platform with default-kind Fortran, the same assumption the MPICH values make.
+    pub fn datatype_sizes(&self) -> Vec<(&'static str, usize, Option<usize>)> {
+        vec![
+            ("char", self.char, Some(1)),
+            ("signed_char", self.signed_char, Some(1)),
+            ("unsigned_char", self.unsigned_char, Some(1)),
+            ("short", self.short, Some(2)),
+            ("unsigned_short", self.unsigned_short, Some(2)),
+            ("int", self.int, Some(4)),
+            ("unsigned", self.unsigned, Some(4)),
+            ("long", self.long, Some(8)),
+            ("unsigned_long", self.unsigned_long, Some(8)),
+            ("long_long_int", self.long_long_int, Some(8)),
+            ("unsigned_long_long", self.unsigned_long_long, Some(8)),
+            ("long_double", self.long_double, None),
+            ("wchar", self.wchar, Some(4)),
+            ("packed", self.packed, Some(1)),
+            ("aint", self.aint, Some(8)),
+            ("count", self.count, Some(8)),
+            ("offset", self.offset, Some(8)),
+            ("c_float_complex", self.c_float_complex, Some(8)),
+            ("c_double_complex", self.c_double_complex, Some(16)),
+            ("c_long_double_complex", self.c_long_double_complex, None),
+            ("cxx_bool", self.cxx_bool, Some(1)),
+            ("cxx_float_complex", self.cxx_float_complex, Some(8)),
+            ("cxx_double_complex", self.cxx_double_complex, Some(16)),
+            (
+                "cxx_long_double_complex",
+                self.cxx_long_double_complex,
+                None,
+            ),
+            ("float_int", self.float_int, Some(8)),
+            ("double_int", self.double_int, Some(12)),
+            ("long_int", self.long_int, Some(12)),
+            ("short_int", self.short_int, Some(6)),
+            ("two_int", self.two_int, Some(8)),
+            ("long_double_int", self.long_double_int, None),
+            ("integer", self.integer, Some(4)),
+            ("integer1", self.integer1, Some(1)),
+            ("integer2", self.integer2, Some(2)),
+            ("integer4", self.integer4, Some(4)),
+            ("integer8", self.integer8, Some(8)),
+            ("real", self.real, Some(4)),
+            ("real4", self.real4, Some(4)),
+            ("real8", self.real8, Some(8)),
+            ("double_precision", self.double_precision, Some(8)),
+            ("complex", self.complex, Some(8)),
+            ("complex8", self.complex8, Some(8)),
+            ("real16", self.real16, Some(16)),
+            ("complex16", self.complex16, Some(16)),
+            ("complex32", self.complex32, Some(32)),
+            ("double_complex", self.double_complex, Some(16)),
+            ("logical", self.logical, Some(4)),
+            ("character", self.character, Some(1)),
+            ("two_integer", self.two_integer, Some(8)),
+            ("two_real", self.two_real, Some(8)),
+            ("two_double_precision", self.two_double_precision, Some(16)),
+        ]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -585,59 +667,7 @@ mod tests {
     /// `None` where the size depends on the platform).
     macro_rules! carried_datatypes {
         ($c:expr) => {{
-            let c = &$c;
-            vec![
-                ("char", c.char, Some(1)),
-                ("signed_char", c.signed_char, Some(1)),
-                ("unsigned_char", c.unsigned_char, Some(1)),
-                ("short", c.short, Some(2)),
-                ("unsigned_short", c.unsigned_short, Some(2)),
-                ("int", c.int, Some(4)),
-                ("unsigned", c.unsigned, Some(4)),
-                ("long", c.long, Some(8)),
-                ("unsigned_long", c.unsigned_long, Some(8)),
-                ("long_long_int", c.long_long_int, Some(8)),
-                ("unsigned_long_long", c.unsigned_long_long, Some(8)),
-                ("long_double", c.long_double, None),
-                ("wchar", c.wchar, Some(4)),
-                ("packed", c.packed, Some(1)),
-                ("aint", c.aint, Some(8)),
-                ("count", c.count, Some(8)),
-                ("offset", c.offset, Some(8)),
-                ("c_float_complex", c.c_float_complex, Some(8)),
-                ("c_double_complex", c.c_double_complex, Some(16)),
-                ("c_long_double_complex", c.c_long_double_complex, None),
-                ("cxx_bool", c.cxx_bool, Some(1)),
-                ("cxx_float_complex", c.cxx_float_complex, Some(8)),
-                ("cxx_double_complex", c.cxx_double_complex, Some(16)),
-                ("cxx_long_double_complex", c.cxx_long_double_complex, None),
-                ("float_int", c.float_int, Some(8)),
-                ("double_int", c.double_int, Some(12)),
-                ("long_int", c.long_int, Some(12)),
-                ("short_int", c.short_int, Some(6)),
-                ("two_int", c.two_int, Some(8)),
-                ("long_double_int", c.long_double_int, None),
-                ("integer", c.integer, Some(4)),
-                ("integer1", c.integer1, Some(1)),
-                ("integer2", c.integer2, Some(2)),
-                ("integer4", c.integer4, Some(4)),
-                ("integer8", c.integer8, Some(8)),
-                ("real", c.real, Some(4)),
-                ("real4", c.real4, Some(4)),
-                ("real8", c.real8, Some(8)),
-                ("double_precision", c.double_precision, Some(8)),
-                ("complex", c.complex, Some(8)),
-                ("complex8", c.complex8, Some(8)),
-                ("real16", c.real16, Some(16)),
-                ("complex16", c.complex16, Some(16)),
-                ("complex32", c.complex32, Some(32)),
-                ("double_complex", c.double_complex, Some(16)),
-                ("logical", c.logical, Some(4)),
-                ("character", c.character, Some(1)),
-                ("two_integer", c.two_integer, Some(8)),
-                ("two_real", c.two_real, Some(8)),
-                ("two_double_precision", c.two_double_precision, Some(16)),
-            ]
+            $c.datatype_sizes()
         }};
     }
 
