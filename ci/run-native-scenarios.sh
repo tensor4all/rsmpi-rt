@@ -46,6 +46,26 @@ find_binary() {
   printf '%s' "${found}"
 }
 
+# A launcher that does not connect the processes starts every one of them as a singleton, and
+# a scenario that needs only one rank would still pass. The binaries print one
+# `MPI library: <path> (<family>), N ranks` record (rank 0 only); every record in the log must
+# say exactly the number of ranks the launcher was asked for. A log without any record is left to
+# the callers' skip checks, which accept only the dedicated skip marker.
+check_rank_count() {
+  expected_ranks=$1
+  what=$2
+  if ! grep -aq '^MPI library: ' "${log}"; then
+    return 0
+  fi
+  if grep -a '^MPI library: ' "${log}" |
+    grep -avqE ", ${expected_ranks} ranks(,|\$)"; then
+    echo "${what}: launched with -n ${expected_ranks}, but the library record says otherwise:" >&2
+    grep -a '^MPI library: ' "${log}" >&2
+    echo "(the launcher did not connect the processes into one job)" >&2
+    exit 1
+  fi
+}
+
 binary=$(find_binary native_collectives)
 echo "scenario binary: ${binary}"
 echo "launcher: ${MPIEXEC}; MPI_NATIVE_LIB=${MPI_NATIVE_LIB:-<unset>}; RSMPI_NATIVE_EXPECT_FAMILY=${RSMPI_NATIVE_EXPECT_FAMILY:-<unset>}"
@@ -59,6 +79,7 @@ for n in 2 4; do
     exit 1
   fi
   cat "${log}"
+  check_rank_count "${n}" "native_collectives"
 done
 echo "native scenarios passed on 2 and 4 ranks"
 
@@ -102,6 +123,7 @@ run_abort_scenarios() {
   rc=0
   "${TIMEOUT}" 120 "${MPIEXEC}" -n 2 "${abort_binary}" host >"${log}" 2>&1 || rc=$?
   cat "${log}"
+  check_rank_count 2 "native_abort host"
   if skipped; then
     echo "no MPI library found; skipping the abort scenarios"
     return 0
@@ -116,6 +138,7 @@ run_abort_scenarios() {
   rc=0
   "${TIMEOUT}" 120 "${MPIEXEC}" -n 2 "${abort_binary}" standalone >"${log}" 2>&1 || rc=$?
   cat "${log}"
+  check_rank_count 2 "native_abort standalone"
   [ "${rc}" -ne 0 ] || fail "standalone mode exited 0: MPI_Abort did not stop the job"
   [ "${rc}" -ne 124 ] || fail "standalone mode timed out: MPI_Abort did not stop the job"
   grep -aq '^rank 0: about to abort with errorcode 7$' "${log}" ||
