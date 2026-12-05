@@ -1167,17 +1167,17 @@ fn in_place(comm: &SimpleCommunicator) {
     assert_eq!(buf, [triangle, 10 * triangle], "Allreduce in place");
 
     // MPI_Reduce: in place at the root only. The root's own contribution is in its recv buffer;
-    // the other ranks pass a send buffer and a recv buffer that must stay untouched.
+    // the other ranks pass their buffer as the send buffer (their recv buffer is not significant,
+    // so a null pointer) and it must come back unchanged.
     let root = size - 1;
     let mut buf = [rank + 1, 100 * (rank + 1)];
-    let send = buf;
-    let mut untouched = [-7, -7];
+    let before = buf;
     check(
         unsafe {
             let (sendbuf, recvbuf): (*const c_void, *mut c_void) = if rank == root {
                 (in_place, buf.as_mut_ptr().cast())
             } else {
-                (send.as_ptr().cast(), untouched.as_mut_ptr().cast())
+                (buf.as_ptr().cast(), ptr::null_mut())
             };
             ffi::MPI_Reduce(
                 sendbuf,
@@ -1198,11 +1198,9 @@ fn in_place(comm: &SimpleCommunicator) {
             "Reduce in place at the root"
         );
     } else {
-        assert_eq!(buf, send, "Reduce: a non-root send buffer is not modified");
         assert_eq!(
-            untouched,
-            [-7, -7],
-            "Reduce: a non-root recv buffer is not written"
+            buf, before,
+            "Reduce: a non-root send buffer is not modified"
         );
     }
 

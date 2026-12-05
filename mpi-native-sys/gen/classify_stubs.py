@@ -11,8 +11,9 @@ whether a name is generated or still a panic stub.
 Buckets (hardest wins): callback > handle-array > width > status-out > handle-out >
 mechanical. `constant` (RSMPI_* accessors) and `refuse-candidate` (maintainer decision,
 candidate only) are decided first. A separate column flags pointer arguments that can carry a
-per-family sentinel (MPI_IN_PLACE, MPI_BOTTOM, ...), which must not be passed through
-unchanged.
+per-family sentinel (MPI_IN_PLACE, MPI_BOTTOM, ...). They are passed through as they are: the
+RSMPI_* accessors return the loaded family's own value (the status sentinels are the neutral
+null, which the thunks recognise).
 """
 import pathlib, re, sys
 

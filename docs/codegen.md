@@ -39,7 +39,9 @@ is converted at every call, so `MPI_STATUS_IGNORE` is the neutral null and the t
 before converting (`status_arg`). `MPI_BOTTOM`, `MPI_ERRCODES_IGNORE` and `MPI_ARGV(S)_NULL` are
 null in every family. Only `RSMPI_IN_PLACE`, `RSMPI_UNWEIGHTED` and `RSMPI_WEIGHTS_EMPTY` are
 carried so far (tested by the scenarios `in_place` and `dist_graph_weights`); the others stay
-stubs until a test can reach them, and `coverage.md` says why.
+stubs until a test can reach them, and `coverage.md` says why. `MPI_BUFFER_AUTOMATIC` (`-2` in
+MPICH, `2` in the standard ABI, not defined by Open MPI) has no accessor in the `mpi-rt-sys` surface,
+so it is not in `coverage.md`; it needs one together with buffered send.
 
 ## Regenerating
 

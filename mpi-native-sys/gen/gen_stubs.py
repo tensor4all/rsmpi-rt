@@ -3,7 +3,7 @@
 
 Every name the hand-written carried set (src/functions.rs, src/constants.rs) does not define
 is either emitted as a `thunk!` line in src/generated_thunks.rs (the `mechanical` bucket of
-gen/classify_stubs.py, with no sentinel-capable pointer argument) or becomes a panic stub in
+gen/classify_stubs.py) or becomes a panic stub in
 src/stubs.rs.
 
 Usage: python3 gen/gen_stubs.py <path-to-mpi-rt-sys/src> <out-dir>
