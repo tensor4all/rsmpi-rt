@@ -45,7 +45,7 @@ REFUSE = {
 }
 
 # The `handle-out` names the generator opens, name by name, together with the test that
-# exercises each (tests/native_collectives.rs, scenario `out_handles`). The signature cannot say
+# exercises each (tests/native_collectives.rs, scenarios `out_handles` and `pointer_sentinels`). The signature cannot say
 # whether a `*mut MPI_Xxx` is only written (`ho`) or passed in and written back (`hio`), so each
 # out-pointer parameter is listed with its kind. A name is opened only when every `*mut`
 # single-handle parameter is in this table and every other parameter is mechanical. All other
@@ -57,6 +57,8 @@ OUT_HANDLE_KINDS = {
     "MPI_Info_create": {"info": "ho"},
     "MPI_Info_dup": {"newinfo": "ho"},
     "MPI_Info_free": {"info": "hio"},
+    # Scenario `pointer_sentinels`: the graph is freed with the hand-written MPI_Comm_free.
+    "MPI_Dist_graph_create_adjacent": {"comm_dist_graph": "ho"},
 }
 
 # Sentinel-carrying pointer arguments, by parameter name.
@@ -72,6 +74,18 @@ SENTINEL_NAMES = {
     "destweights": "MPI_UNWEIGHTED/MPI_WEIGHTS_EMPTY",
     "weights": "MPI_UNWEIGHTED/MPI_WEIGHTS_EMPTY",
     "array_of_statuses": "MPI_STATUSES_IGNORE",
+}
+
+
+# Pointer-sentinel accessors that stay stubs: carried only with a test that reaches them.
+SENTINEL_STUB_REASONS = {
+    "RSMPI_BOTTOM": "pointer sentinel, null in every family; stays a stub until an absolute-address derived type test can use it",
+    "RSMPI_STATUSES_IGNORE": "status sentinel, will be the neutral null like `RSMPI_STATUS_IGNORE`; stays a stub until the status-array functions (`MPI_Waitall`, ...) are carried and recognise it",
+    "RSMPI_ERRCODES_IGNORE": "pointer sentinel, null in every family; stays a stub until the spawn functions are carried",
+    "RSMPI_ARGV_NULL": "pointer sentinel, null in every family; stays a stub until the spawn functions are carried",
+    "RSMPI_ARGVS_NULL": "pointer sentinel, null in every family; stays a stub until the spawn functions are carried",
+    "RSMPI_F_STATUS_IGNORE": "Fortran status sentinel (`MPI_Fint *`); stays a stub until the Fortran-interop functions are carried",
+    "RSMPI_F_STATUSES_IGNORE": "Fortran status sentinel (`MPI_Fint *`); stays a stub until the Fortran-interop functions are carried",
 }
 
 
@@ -135,6 +149,9 @@ def analyze(name, kind, argstr, ret):
             return "refuse-candidate", REFUSE[name], flags, {}
         if re.match(r"RSMPI_(DUP_FN|NULL_COPY_FN|NULL_DELETE_FN)(_fn)?$", name):
             return "constant", "RSMPI_* accessor, not a libmpi call (deprecated MPI-1 attribute callback, still defined by MPICH and Open MPI)", flags, {}
+        base = re.sub(r"_fn$", "", name)
+        if base in SENTINEL_STUB_REASONS:
+            return "constant", "RSMPI_* accessor, not a libmpi call: " + SENTINEL_STUB_REASONS[base], flags, {}
         return "constant", "RSMPI_* accessor, not a libmpi call", flags, {}
     if name in REFUSE:
         return "refuse-candidate", REFUSE[name], flags, {}

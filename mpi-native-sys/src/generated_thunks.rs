@@ -4,9 +4,10 @@
 // Single-handle out-pointers use the `ho` (only written) and `hio` (passed in and written
 // back) kinds, and only for the names listed in `OUT_HANDLE_KINDS` of `classify_stubs.py`.
 //
-// Pointer sentinels (MPI_IN_PLACE, MPI_BOTTOM, MPI_UNWEIGHTED, ...) are passed through
-// untranslated: the safe layer never passes one and the sentinel accessors stay stubs until
-// per-family translation is designed.
+// Pointer sentinels (MPI_IN_PLACE, MPI_UNWEIGHTED, ...) are passed through as they are: the
+// RSMPI_* accessors return the identified family's own value, read once like a handle, so a
+// caller takes them from there. The status sentinels are the exception: the neutral null is
+// recognised before the neutral MPI_Status is converted (`status_arg` in `functions.rs`).
 //
 // Integer constants (MPI_PROC_NULL, MPI_ERR_*, MPI_MODE_*, MPI_COMBINER_*, ...) also pass
 // through untranslated, because the RSMPI_* accessors already return the identified
@@ -43,6 +44,7 @@ thunk!(MPI_Comm_set_info(h comm, h info) -> c_int);
 thunk!(MPI_Comm_set_name(h comm, v comm_name: *const c_char) -> c_int);
 thunk!(MPI_Compare_and_swap(v origin_addr: *const c_void, v compare_addr: *const c_void, v result_addr: *mut c_void, h datatype, v target_rank: c_int, v target_disp: MPI_Aint, h win) -> c_int);
 thunk!(MPI_Dims_create(v nnodes: c_int, v ndims: c_int, v dims: *mut c_int) -> c_int);
+thunk!(MPI_Dist_graph_create_adjacent(h comm_old, v indegree: c_int, v sources: *const c_int, v sourceweights: *const c_int, v outdegree: c_int, v destinations: *const c_int, v destweights: *const c_int, h info, v reorder: c_int, ho comm_dist_graph) -> c_int);
 thunk!(MPI_Dist_graph_neighbors(h comm, v maxindeegree: c_int, v sources: *mut c_int, v wourceweights: *mut c_int, v maxoutdegree: c_int, v destinations: *mut c_int, v destweights: *mut c_int) -> c_int);
 thunk!(MPI_Dist_graph_neighbors_count(h comm, v indegree: *mut c_int, v outdegree: *mut c_int, v weighted: *mut c_int) -> c_int);
 thunk!(MPI_Error_class(v errorcode: c_int, v errorclass: *mut c_int) -> c_int);

@@ -71,6 +71,8 @@ const SCENARIOS: &[(&str, Scenario)] = &[
     ),
     ("all_reduce_logical_ops", all_reduce_logical_ops),
     ("all_reduce_maxloc_minloc", all_reduce_maxloc_minloc),
+    ("in_place", in_place),
+    ("dist_graph_weights", dist_graph_weights),
 ];
 
 fn main() {
@@ -1134,4 +1136,318 @@ fn all_reduce_maxloc_minloc(comm: &SimpleCommunicator) {
         values(r, s) as c_short * 1000
     });
     check_maxloc_minloc(comm, "2int", ffi::RSMPI_2INT(), |r, s| values(r, s) - 50);
+}
+
+/// `MPI_IN_PLACE` through raw `ffi`: `RSMPI_IN_PLACE()` is the loaded family's own value. A
+/// wrong value would make MPI read the pointer as a send buffer (an address such as `0x1` or
+/// `-1`), so these calls could not give the asserted results by accident.
+fn in_place(comm: &SimpleCommunicator) {
+    let size = comm.size();
+    let rank = comm.rank();
+    let int = ffi::RSMPI_INT();
+    let in_place = ffi::RSMPI_IN_PLACE();
+    assert!(!in_place.is_null(), "MPI_IN_PLACE is not null");
+    let triangle = size * (size + 1) / 2;
+
+    // MPI_Allreduce: every rank reduces over its own recv buffer.
+    let mut buf = [rank + 1, 10 * (rank + 1)];
+    check(
+        unsafe {
+            ffi::MPI_Allreduce(
+                in_place,
+                buf.as_mut_ptr().cast(),
+                2,
+                int,
+                ffi::RSMPI_SUM(),
+                comm.as_raw(),
+            )
+        },
+        "MPI_Allreduce in place",
+    );
+    assert_eq!(buf, [triangle, 10 * triangle], "Allreduce in place");
+
+    // MPI_Reduce: in place at the root only. The root's own contribution is in its recv buffer;
+    // the other ranks pass a send buffer and a recv buffer that must stay untouched.
+    let root = size - 1;
+    let mut buf = [rank + 1, 100 * (rank + 1)];
+    let send = buf;
+    let mut untouched = [-7, -7];
+    check(
+        unsafe {
+            let (sendbuf, recvbuf): (*const c_void, *mut c_void) = if rank == root {
+                (in_place, buf.as_mut_ptr().cast())
+            } else {
+                (send.as_ptr().cast(), untouched.as_mut_ptr().cast())
+            };
+            ffi::MPI_Reduce(
+                sendbuf,
+                recvbuf,
+                2,
+                int,
+                ffi::RSMPI_SUM(),
+                root,
+                comm.as_raw(),
+            )
+        },
+        "MPI_Reduce in place",
+    );
+    if rank == root {
+        assert_eq!(
+            buf,
+            [triangle, 100 * triangle],
+            "Reduce in place at the root"
+        );
+    } else {
+        assert_eq!(buf, send, "Reduce: a non-root send buffer is not modified");
+        assert_eq!(
+            untouched,
+            [-7, -7],
+            "Reduce: a non-root recv buffer is not written"
+        );
+    }
+
+    // MPI_Allgather: the rank's block sits at its own position of the recv buffer.
+    let mut gathered = vec![-1 as c_int; 2 * size as usize];
+    gathered[2 * rank as usize] = rank;
+    gathered[2 * rank as usize + 1] = 1000 + rank;
+    check(
+        unsafe {
+            ffi::MPI_Allgather(
+                in_place,
+                0,
+                int,
+                gathered.as_mut_ptr().cast(),
+                2,
+                int,
+                comm.as_raw(),
+            )
+        },
+        "MPI_Allgather in place",
+    );
+    let expected: Vec<c_int> = (0..size).flat_map(|r| [r, 1000 + r]).collect();
+    assert_eq!(gathered, expected, "Allgather in place");
+
+    // MPI_Allgatherv: rank r contributes r + 1 elements, at the displacements of the counts.
+    let counts: Vec<c_int> = (0..size).map(|r| r + 1).collect();
+    let displs: Vec<c_int> = counts
+        .iter()
+        .scan(0, |at, &c| {
+            let d = *at;
+            *at += c;
+            Some(d)
+        })
+        .collect();
+    let total: c_int = counts.iter().sum();
+    let mut gathered = vec![-1 as c_int; total as usize];
+    for i in 0..counts[rank as usize] {
+        gathered[(displs[rank as usize] + i) as usize] = 100 * rank + i;
+    }
+    check(
+        unsafe {
+            ffi::MPI_Allgatherv(
+                in_place,
+                0,
+                int,
+                gathered.as_mut_ptr().cast(),
+                counts.as_ptr(),
+                displs.as_ptr(),
+                int,
+                comm.as_raw(),
+            )
+        },
+        "MPI_Allgatherv in place",
+    );
+    let expected: Vec<c_int> = (0..size)
+        .flat_map(|r| (0..counts[r as usize]).map(move |i| 100 * r + i))
+        .collect();
+    assert_eq!(gathered, expected, "Allgatherv in place");
+
+    // MPI_Scan (inclusive) and MPI_Exscan (exclusive; rank 0's result is undefined).
+    let mut buf = [rank + 1];
+    check(
+        unsafe {
+            ffi::MPI_Scan(
+                in_place,
+                buf.as_mut_ptr().cast(),
+                1,
+                int,
+                ffi::RSMPI_SUM(),
+                comm.as_raw(),
+            )
+        },
+        "MPI_Scan in place",
+    );
+    assert_eq!(buf[0], (rank + 1) * (rank + 2) / 2, "Scan in place");
+    let mut buf = [rank + 1];
+    check(
+        unsafe {
+            ffi::MPI_Exscan(
+                in_place,
+                buf.as_mut_ptr().cast(),
+                1,
+                int,
+                ffi::RSMPI_SUM(),
+                comm.as_raw(),
+            )
+        },
+        "MPI_Exscan in place",
+    );
+    if rank > 0 {
+        assert_eq!(buf[0], rank * (rank + 1) / 2, "Exscan in place");
+    }
+}
+
+/// `MPI_UNWEIGHTED` and `MPI_WEIGHTS_EMPTY` through `MPI_Dist_graph_create_adjacent` (opened on
+/// the `OUT_HANDLE_KINDS` allowlist), read back with `MPI_Dist_graph_neighbors_count` and
+/// `MPI_Dist_graph_neighbors`. The ring graph has one in-neighbour (rank - 1) and one
+/// out-neighbour (rank + 1) per rank; `reorder` is 0, so the ranks are kept.
+fn dist_graph_weights(comm: &SimpleCommunicator) {
+    let size = comm.size();
+    let rank = comm.rank();
+    let unweighted = ffi::RSMPI_UNWEIGHTED();
+    let weights_empty = ffi::RSMPI_WEIGHTS_EMPTY();
+    assert!(
+        !unweighted.is_null() && !weights_empty.is_null(),
+        "weight sentinels are not null"
+    );
+    assert_ne!(unweighted, weights_empty, "the weight sentinels differ");
+
+    let (prev, next) = ((rank + size - 1) % size, (rank + 1) % size);
+    let create = |indegree: Count,
+                  sources: *const c_int,
+                  sourceweights: *const c_int,
+                  outdegree: Count,
+                  destinations: *const c_int,
+                  destweights: *const c_int|
+     -> ffi::MPI_Comm {
+        let mut graph: ffi::MPI_Comm = ffi::RSMPI_COMM_NULL();
+        check(
+            unsafe {
+                ffi::MPI_Dist_graph_create_adjacent(
+                    comm.as_raw(),
+                    indegree,
+                    sources,
+                    sourceweights,
+                    outdegree,
+                    destinations,
+                    destweights,
+                    ffi::RSMPI_INFO_NULL(),
+                    0,
+                    &mut graph,
+                )
+            },
+            "MPI_Dist_graph_create_adjacent",
+        );
+        assert_ne!(
+            graph,
+            ffi::RSMPI_COMM_NULL(),
+            "a graph communicator was written"
+        );
+        graph
+    };
+    // Reads the counts and, with room for `indegree`/`outdegree` entries, the neighbour lists
+    // (weights go to the given pointers, which may be a sentinel).
+    let neighbors = |graph: ffi::MPI_Comm,
+                     sourceweights: *mut c_int,
+                     destweights: *mut c_int|
+     -> (Count, Count, Count, Vec<c_int>, Vec<c_int>) {
+        let (mut indegree, mut outdegree, mut weighted): (Count, Count, Count) = (-1, -1, -1);
+        check(
+            unsafe {
+                ffi::MPI_Dist_graph_neighbors_count(
+                    graph,
+                    &mut indegree,
+                    &mut outdegree,
+                    &mut weighted,
+                )
+            },
+            "MPI_Dist_graph_neighbors_count",
+        );
+        let mut sources = vec![-1 as c_int; indegree.max(0) as usize];
+        let mut destinations = vec![-1 as c_int; outdegree.max(0) as usize];
+        check(
+            unsafe {
+                ffi::MPI_Dist_graph_neighbors(
+                    graph,
+                    indegree,
+                    sources.as_mut_ptr(),
+                    sourceweights,
+                    outdegree,
+                    destinations.as_mut_ptr(),
+                    destweights,
+                )
+            },
+            "MPI_Dist_graph_neighbors",
+        );
+        (indegree, outdegree, weighted, sources, destinations)
+    };
+    let free = |mut graph: ffi::MPI_Comm| {
+        check(unsafe { ffi::MPI_Comm_free(&mut graph) }, "MPI_Comm_free");
+        assert_eq!(graph, ffi::RSMPI_COMM_NULL(), "Comm_free writes COMM_NULL");
+    };
+
+    let sources = [prev];
+    let destinations = [next];
+
+    // UNWEIGHTED: not a weighted graph; the neighbour lists are the ring.
+    let graph = create(
+        1,
+        sources.as_ptr(),
+        unweighted,
+        1,
+        destinations.as_ptr(),
+        unweighted,
+    );
+    let (indegree, outdegree, weighted, got_sources, got_destinations) =
+        neighbors(graph, unweighted, unweighted);
+    assert_eq!((indegree, outdegree), (1, 1), "unweighted degrees");
+    assert_eq!(
+        weighted, 0,
+        "a graph built with MPI_UNWEIGHTED is not weighted"
+    );
+    assert_eq!(got_sources, [prev], "unweighted in-neighbours");
+    assert_eq!(got_destinations, [next], "unweighted out-neighbours");
+    free(graph);
+
+    // Real weights: a weighted graph, whose weights come back (a pointer that is read as the
+    // sentinel would not give them).
+    let (source_weight, dest_weight) = ([rank + 5], [rank + 50]);
+    let graph = create(
+        1,
+        sources.as_ptr(),
+        source_weight.as_ptr(),
+        1,
+        destinations.as_ptr(),
+        dest_weight.as_ptr(),
+    );
+    let (mut got_source_weight, mut got_dest_weight) = ([-1 as c_int], [-1 as c_int]);
+    let (_, _, weighted, got_sources, got_destinations) = neighbors(
+        graph,
+        got_source_weight.as_mut_ptr(),
+        got_dest_weight.as_mut_ptr(),
+    );
+    assert_eq!(weighted, 1, "a graph with weights is weighted");
+    assert_eq!(
+        (got_sources, got_destinations),
+        (vec![prev], vec![next]),
+        "weighted neighbours"
+    );
+    assert_eq!(got_source_weight, [rank + 5], "in-weight");
+    assert_eq!(got_dest_weight, [rank + 50], "out-weight");
+    free(graph);
+
+    // WEIGHTS_EMPTY: a weighted graph without edges (degree 0 on every rank).
+    let graph = create(0, ptr::null(), weights_empty, 0, ptr::null(), weights_empty);
+    let (indegree, outdegree, weighted, got_sources, got_destinations) =
+        neighbors(graph, weights_empty, weights_empty);
+    assert_eq!((indegree, outdegree), (0, 0), "empty degrees");
+    assert_eq!(
+        weighted, 1,
+        "a graph built with MPI_WEIGHTS_EMPTY is weighted"
+    );
+    assert!(
+        got_sources.is_empty() && got_destinations.is_empty(),
+        "empty neighbour lists"
+    );
+    free(graph);
 }

@@ -322,13 +322,45 @@ pub fn RSMPI_SUCCESS_fn() -> c_int {
 }
 
 /// The neutral `MPI_STATUS_IGNORE` is a null pointer; the thunks substitute the family's
-/// own sentinel.
+/// own sentinel. It is the one pointer sentinel that stays neutral (the neutral `MPI_Status` is
+/// converted at every call); `MPI_STATUSES_IGNORE` will be the same null once the status-array
+/// thunks carry it.
 pub fn RSMPI_STATUS_IGNORE() -> *mut MPI_Status {
     std::ptr::null_mut()
 }
 /// See [`RSMPI_STATUS_IGNORE`].
 pub fn RSMPI_STATUS_IGNORE_fn() -> *mut MPI_Status {
     std::ptr::null_mut()
+}
+
+/// `MPI_IN_PLACE`: the identified family's own value (`(void *) -1` in MPICH, `1` in Open MPI
+/// and the standard ABI), read once like a handle. The thunks pass it through.
+pub fn RSMPI_IN_PLACE() -> *mut std::ffi::c_void {
+    loaded().consts.in_place as *mut std::ffi::c_void
+}
+/// See [`RSMPI_IN_PLACE`].
+pub fn RSMPI_IN_PLACE_fn() -> *mut std::ffi::c_void {
+    RSMPI_IN_PLACE()
+}
+
+/// `MPI_UNWEIGHTED`: the family's own value (`2` in Open MPI, `10` in the standard ABI, and
+/// the contents of MPICH's exported variable of that name).
+pub fn RSMPI_UNWEIGHTED() -> *mut c_int {
+    loaded().consts.unweighted as *mut c_int
+}
+/// See [`RSMPI_UNWEIGHTED`].
+pub fn RSMPI_UNWEIGHTED_fn() -> *mut c_int {
+    RSMPI_UNWEIGHTED()
+}
+
+/// `MPI_WEIGHTS_EMPTY`: the family's own value (`3` in Open MPI, `11` in the standard ABI, and
+/// the contents of MPICH's exported variable of that name).
+pub fn RSMPI_WEIGHTS_EMPTY() -> *mut c_int {
+    loaded().consts.weights_empty as *mut c_int
+}
+/// See [`RSMPI_WEIGHTS_EMPTY`].
+pub fn RSMPI_WEIGHTS_EMPTY_fn() -> *mut c_int {
+    RSMPI_WEIGHTS_EMPTY()
 }
 
 /// Upper bound over the families (Open MPI 64, MPICH and the standard ABI 128).

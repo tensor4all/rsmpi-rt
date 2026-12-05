@@ -89,6 +89,12 @@ MPICH encodes the size of several datatypes in its handle, and `configure` decid
 C `short`/`int`/`long` types). The MPICH table pins the values of an LP64 Linux build with
 default-kind `gfortran`; on an MPICH built without Fortran, with `-fdefault-integer-8` or with
 another `long double`, those accessors return handles that library does not have.
+The pointer sentinels `RSMPI_IN_PLACE`, `RSMPI_UNWEIGHTED` and `RSMPI_WEIGHTS_EMPTY` return the
+loaded family's own value (MPICH reads the contents of its exported `MPI_UNWEIGHTED` and
+`MPI_WEIGHTS_EMPTY` variables at load) and the thunks pass them through. `RSMPI_STATUS_IGNORE` stays
+the neutral null. `RSMPI_BOTTOM`, `RSMPI_STATUSES_IGNORE`, `RSMPI_ERRCODES_IGNORE`,
+`RSMPI_ARGV_NULL`, `RSMPI_ARGVS_NULL` and the `RSMPI_F_*` status sentinels stay stubs until a test
+can reach them (`mpi-native-sys/gen/coverage.md` gives the reason of each).
 MPI-IO (`MPI_File_*`) is not carried: `MPI_File` is a pointer handle in MPICH. Integer constants
 pass through untranslated, so take them from the `RSMPI_*` accessors; several (`MPI_MODE_*`,
 `MPI_LOCK_*`, `MPI_SEEK_*`, `MPI_COMBINER_*`, `MPI_ROOT`, ...) are still stubs. Every other name in `ffi` is a stub that panics with an `UnsupportedMpiCall` payload and

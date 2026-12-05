@@ -28,9 +28,18 @@ symbol must stay a typed stub). Integer constants (`MPI_PROC_NULL`, `MPI_ERR_*`,
 the identified family's values; callers must take them from those accessors. Several accessors
 the generated thunks need (`MPI_MODE_*`, `MPI_LOCK_*`, `MPI_SEEK_*`, `MPI_COMBINER_*`,
 `MPI_ROOT`, ...) are still stubs, so those calls panic at the accessor until the constants are
-carried. The sentinel column of `coverage.md` is a name-based heuristic. Pointer
-sentinels (`MPI_IN_PLACE`, `MPI_BOTTOM`, ...) are passed through untranslated; the safe layer
-never passes one, and the sentinel accessors stay stubs until translation is designed.
+carried. The sentinel column of `coverage.md` is a name-based heuristic. Pointer sentinels are
+passed through as they are, because the `RSMPI_*` accessors return the loaded family's own value,
+read once from its table like a handle (maintainer decision on
+[#10](https://github.com/tensor4all/rsmpi-rt/issues/10), option (a)): `MPI_IN_PLACE` is `-1`
+(MPICH), `1` (Open MPI, standard ABI); `MPI_UNWEIGHTED` and `MPI_WEIGHTS_EMPTY` are `2`/`3` (Open
+MPI) and `10`/`11` (standard ABI), and in MPICH they are exported `int * const` variables whose
+*contents* the loader reads. The status sentinels are the one exception: the neutral `MPI_Status`
+is converted at every call, so `MPI_STATUS_IGNORE` is the neutral null and the thunk recognises it
+before converting (`status_arg`). `MPI_BOTTOM`, `MPI_ERRCODES_IGNORE` and `MPI_ARGV(S)_NULL` are
+null in every family. Only `RSMPI_IN_PLACE`, `RSMPI_UNWEIGHTED` and `RSMPI_WEIGHTS_EMPTY` are
+carried so far (tested by the scenarios `in_place` and `dist_graph_weights`); the others stay
+stubs until a test can reach them, and `coverage.md` says why.
 
 ## Regenerating
 

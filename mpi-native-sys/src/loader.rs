@@ -211,14 +211,30 @@ mod linux {
         let handle = handles[decision.index];
         // A missing data symbol is a loader error, never a panic (D10): record the first one.
         let missing = std::cell::RefCell::new(None::<String>);
-        let consts = Consts::for_family(decision.family, |name| {
-            // SAFETY: `handle` is a live reference; a data symbol's address is its value.
+        let symbol = |name: &str| {
+            // SAFETY: `handle` is a live reference.
             let p = unsafe { libc::dlsym(handle as *mut c_void, c(name).as_ptr()) };
             if p.is_null() {
                 missing.borrow_mut().get_or_insert_with(|| name.to_string());
             }
-            p as usize
-        });
+            p
+        };
+        let consts = Consts::for_family(
+            decision.family,
+            // A data symbol's address is its value (Open MPI's handles).
+            |name| symbol(name) as usize,
+            // A pointer-sized variable's contents are its value (MPICH's `MPI_UNWEIGHTED`).
+            |name| {
+                let p = symbol(name);
+                if p.is_null() {
+                    0
+                } else {
+                    // SAFETY: the library exports `name` as a pointer-sized variable
+                    // (`extern int * const`), and `dlsym` returned its address.
+                    unsafe { *(p as *const usize) }
+                }
+            },
+        );
         if let Some(name) = missing.into_inner() {
             return Err(LoadError::FamilyMismatch {
                 path: cand.path.clone(),

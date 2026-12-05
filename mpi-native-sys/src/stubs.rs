@@ -223,21 +223,6 @@ pub unsafe fn MPI_Dist_graph_create(
     crate::stub("MPI_Dist_graph_create")
 }
 
-pub unsafe fn MPI_Dist_graph_create_adjacent(
-    comm_old: MPI_Comm,
-    indegree: c_int,
-    sources: *const c_int,
-    sourceweights: *const c_int,
-    outdegree: c_int,
-    destinations: *const c_int,
-    destweights: *const c_int,
-    info: MPI_Info,
-    reorder: c_int,
-    comm_dist_graph: *mut MPI_Comm,
-) -> c_int {
-    crate::stub("MPI_Dist_graph_create_adjacent")
-}
-
 pub unsafe fn MPI_Errhandler_c2f(info: MPI_Errhandler) -> MPI_Fint {
     crate::stub("MPI_Errhandler_c2f")
 }
@@ -2549,14 +2534,6 @@ pub fn RSMPI_INFO_ENV_fn() -> MPI_Info {
     crate::stub("RSMPI_INFO_ENV_fn")
 }
 
-pub fn RSMPI_IN_PLACE() -> *mut c_void {
-    crate::stub("RSMPI_IN_PLACE")
-}
-
-pub fn RSMPI_IN_PLACE_fn() -> *mut c_void {
-    crate::stub("RSMPI_IN_PLACE_fn")
-}
-
 pub fn RSMPI_IO() -> c_int {
     crate::stub("RSMPI_IO")
 }
@@ -2851,22 +2828,6 @@ pub fn RSMPI_TYPE_NULL_DELETE_FN() -> MPI_Type_delete_attr_function {
 
 pub fn RSMPI_TYPE_NULL_DELETE_FN_fn() -> MPI_Type_delete_attr_function {
     crate::stub("RSMPI_TYPE_NULL_DELETE_FN_fn")
-}
-
-pub fn RSMPI_UNWEIGHTED() -> *mut c_int {
-    crate::stub("RSMPI_UNWEIGHTED")
-}
-
-pub fn RSMPI_UNWEIGHTED_fn() -> *mut c_int {
-    crate::stub("RSMPI_UNWEIGHTED_fn")
-}
-
-pub fn RSMPI_WEIGHTS_EMPTY() -> *mut c_int {
-    crate::stub("RSMPI_WEIGHTS_EMPTY")
-}
-
-pub fn RSMPI_WEIGHTS_EMPTY_fn() -> *mut c_int {
-    crate::stub("RSMPI_WEIGHTS_EMPTY_fn")
 }
 
 pub fn RSMPI_WIN_BASE() -> c_int {

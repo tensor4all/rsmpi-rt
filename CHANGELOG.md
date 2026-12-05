@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+`mpi-native-sys` carries the pointer sentinels `RSMPI_IN_PLACE`, `RSMPI_UNWEIGHTED` and
+`RSMPI_WEIGHTS_EMPTY` (part of #10, option (a) of the maintainer's decision): each returns the
+loaded family's own value, read once from its table, and the thunks pass it through. MPICH's
+`MPI_UNWEIGHTED` and `MPI_WEIGHTS_EMPTY` are exported variables, so the loader reads their contents
+(a missing symbol is a load error, like Open MPI's handles); `Consts::for_family` takes a second
+closure for that. `RSMPI_STATUS_IGNORE` stays the neutral null. The new scenarios `in_place`
+(`MPI_Allreduce`, `MPI_Reduce` at the root, `MPI_Allgather`, `MPI_Allgatherv`, `MPI_Scan`,
+`MPI_Exscan`) and `dist_graph_weights` (`MPI_Dist_graph_create_adjacent`, now on the
+`OUT_HANDLE_KINDS` allowlist, with `MPI_UNWEIGHTED`, real weights and `MPI_WEIGHTS_EMPTY`) test
+them. `RSMPI_BOTTOM`, `RSMPI_STATUSES_IGNORE`, `RSMPI_ERRCODES_IGNORE`, `RSMPI_ARGV_NULL`,
+`RSMPI_ARGVS_NULL` and the `RSMPI_F_*` status sentinels stay stubs; `coverage.md` gives the reason of each.
+
 The MPICH predefined-datatype table of `mpi-native-sys` is one `configure`'s values; the support
 floor is now stated as an assumption in the `consts` module docs, together with the lanes that do
 not exercise the constants (standard ABI, Open MPI 4.x, Intel MPI, no reduction with long-double
