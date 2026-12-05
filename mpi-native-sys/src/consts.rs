@@ -61,7 +61,7 @@ pub struct Consts {
     pub in_place: usize,
     /// `MPI_UNWEIGHTED` (pointer value). MPICH exports it as an `int * const` variable, so
     /// [`Consts::for_family`] leaves it 0 for MPICH and the loader fills in the variable's
-    /// contents ([`Consts::resolve_variable_contents`]).
+    /// contents (`Consts::resolve_variable_contents`).
     pub unweighted: usize,
     /// `MPI_WEIGHTS_EMPTY` (pointer value; see [`Consts::unweighted`]).
     pub weights_empty: usize,
