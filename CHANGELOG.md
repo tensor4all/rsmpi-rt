@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+The standalone `MPI_Abort` check no longer depends on the launcher forwarding the ranks' output.
+One CI run came back with completely empty output, because the abort tore the job down before
+the launcher had forwarded it. Rank 0 now writes and syncs a `reached` file before the call, and
+`survived.r<rank>` and `panicked.r<rank>` files record a survivor or a panic, all in
+`RSMPI_ABORT_MARKER_DIR` (a fresh temporary directory made by `ci/run-native-scenarios.sh`). The
+script requires the marker, rejects any other file and exit status 0, 124 or 101, and still
+requires the launcher's abort report naming `MPI_Abort` and errorcode 7 whenever there is any
+output; only a completely empty output is accepted, with a notice in the log (#10).
+
 The MPICH predefined-datatype table of `mpi-native-sys` is one `configure`'s values; the support
 floor is now stated as an assumption in the `consts` module docs, together with the lanes that do
 not exercise the constants (standard ABI, Open MPI 4.x, Intel MPI, no reduction with long-double
