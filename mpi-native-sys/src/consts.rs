@@ -15,10 +15,11 @@
 //!
 //! The MPICH table supports MPICH-ABI libraries (MPICH, Intel MPI, MVAPICH, ...) configured like
 //! that: LP64 Linux, 4-byte default `INTEGER`/`REAL`, Fortran bindings present, and the platform's
-//! `long double` and 4-byte `wchar_t`. Another configuration is not supported. It is detected,
-//! not assumed: [`crate::check_datatype_table`] runs after `MPI_Init_thread` (rsmpi-rt calls it)
-//! and fails with a typed [`crate::DatatypeTableError`] naming the first datatype whose
-//! `MPI_Type_size` is an error or not the expected size.
+//! `long double` and 4-byte `wchar_t`. Another configuration is not supported, and this is an
+//! assumption, not something rsmpi-rt verifies: there is no load-time check. On such a library an
+//! accessor can return a handle it does not have, and the failure is an MPI error (or an abort
+//! under the default error handler) at the call that uses the handle. [`Consts::datatype_sizes`]
+//! gives the expected `MPI_Type_size` of every carried datatype for anyone who wants to check.
 //!
 //! # Lanes that do not exercise these constants
 //!
