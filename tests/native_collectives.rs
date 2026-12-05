@@ -312,12 +312,23 @@ fn all_gather(comm: &SimpleCommunicator) {
     assert_eq!(got_i64, expected_i64, "all_gather i64");
 }
 
-/// Each rank sends to the next one; the receiver polls `MPI_Iprobe` on `any_process()` and
-/// then receives the message, so nothing is left in flight even when the probe is a stub.
+/// A ring, one message at a time: rank 0 sends to rank 1; every other rank waits for the
+/// message of its predecessor, polling `MPI_Iprobe` on `any_process()`, receives it and then
+/// sends to its successor; rank 0 finally probes and receives from the last rank. Every
+/// blocking send therefore has a rank that is already waiting for it, as the standard needs
+/// (a blocking `MPI_Send` may wait for the matching receive), and nothing is left in flight
+/// even when the probe is a stub.
 fn immediate_probe(comm: &SimpleCommunicator) {
     const TAG: i32 = 77;
     let size = comm.size();
     let rank = comm.rank();
+    if size < 2 {
+        // The ring needs a second rank; a send to oneself is not guaranteed to complete.
+        if rank == 0 {
+            println!("rank 0: immediate_probe: NOT EXERCISED: needs at least 2 ranks");
+        }
+        return;
+    }
     let next = (rank + 1) % size;
     let previous = (rank + size - 1) % size;
     let payload = [rank as u8, 0xa5];
@@ -331,7 +342,9 @@ fn immediate_probe(comm: &SimpleCommunicator) {
         "probe of a tag no one sends"
     );
 
-    comm.process_at_rank(next).send_with_tag(&payload[..], TAG);
+    if rank == 0 {
+        comm.process_at_rank(next).send_with_tag(&payload[..], TAG);
+    }
 
     let probed = catch_unwind(AssertUnwindSafe(|| loop {
         if let Some(status) = comm.any_process().immediate_probe_with_tag(TAG) {
@@ -342,6 +355,9 @@ fn immediate_probe(comm: &SimpleCommunicator) {
     let (msg, status) = comm.any_process().receive_vec_with_tag::<u8>(TAG);
     assert_eq!(status.source_rank(), previous, "receive source");
     assert_eq!(msg, vec![previous as u8, 0xa5], "receive payload");
+    if rank != 0 {
+        comm.process_at_rank(next).send_with_tag(&payload[..], TAG);
+    }
     let probed = probed.unwrap_or_else(|payload| resume_unwind(payload));
     assert_eq!(probed.source_rank(), previous, "probe source");
     assert_eq!(probed.tag(), TAG, "probe tag");
