@@ -6,8 +6,8 @@
 `RSMPI_WEIGHTS_EMPTY` (part of #10, option (a) of the maintainer's decision): each returns the
 loaded family's own value, read once from its table, and the thunks pass it through. MPICH's
 `MPI_UNWEIGHTED` and `MPI_WEIGHTS_EMPTY` are exported variables, so the loader reads their contents
-(a missing symbol is a load error, like Open MPI's handles); `Consts::for_family` takes a second
-closure for that. `RSMPI_STATUS_IGNORE` stays the neutral null. The new scenarios `in_place`
+(a missing symbol is a load error, like Open MPI's handles) in a crate-private step after
+`Consts::for_family`, whose signature is unchanged. `RSMPI_STATUS_IGNORE` stays the neutral null. The new scenarios `in_place`
 (`MPI_Allreduce`, `MPI_Reduce` at the root, `MPI_Allgather`, `MPI_Allgatherv`, `MPI_Scan`,
 `MPI_Exscan`) and `dist_graph_weights` (`MPI_Dist_graph_create_adjacent`, now on the
 `OUT_HANDLE_KINDS` allowlist, with `MPI_UNWEIGHTED`, real weights and `MPI_WEIGHTS_EMPTY`) test

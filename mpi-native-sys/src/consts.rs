@@ -7,7 +7,7 @@
 //!
 //! The pointer sentinels `MPI_IN_PLACE`, `MPI_UNWEIGHTED` and `MPI_WEIGHTS_EMPTY` are the family's
 //! own values too: MPICH 4.3.2 `src/include/mpi.h.in` (`(void *) -1`; `extern int * const`
-//! variables, whose **contents** are read, see [`Consts::for_family`]), Open MPI 5.0.10
+//! variables, whose **contents** are read, see [`Consts::unweighted`]), Open MPI 5.0.10
 //! `ompi/include/mpi.h.in` (`1`, `2`, `3`) and the standard ABI header (`1`, `10`, `11`).
 //! `MPI_STATUS_IGNORE` is the neutral null for callers; `status_ignore` is the value the thunks
 //! substitute.
@@ -59,7 +59,9 @@ pub struct Consts {
     pub status_ignore: usize,
     /// `MPI_IN_PLACE` as the family's C library expects it (pointer value).
     pub in_place: usize,
-    /// `MPI_UNWEIGHTED` (pointer value; MPICH exports it as a variable, read at load).
+    /// `MPI_UNWEIGHTED` (pointer value). MPICH exports it as an `int * const` variable, so
+    /// [`Consts::for_family`] leaves it 0 for MPICH and the loader fills in the variable's
+    /// contents ([`Consts::resolve_variable_contents`]).
     pub unweighted: usize,
     /// `MPI_WEIGHTS_EMPTY` (pointer value; see [`Consts::unweighted`]).
     pub weights_empty: usize,
@@ -178,15 +180,8 @@ pub const ERROR_BUFFER: usize = 1024;
 
 impl Consts {
     /// The table of `family`. `addr` resolves an exported data symbol to its address; it
-    /// is called only for [`Family::OpenMpi`]. `contents` resolves an exported variable of
-    /// pointer size to the value stored in it; it is called only for [`Family::Mpich`], whose
-    /// `MPI_UNWEIGHTED` and `MPI_WEIGHTS_EMPTY` are `extern int * const` variables: their
-    /// contents are the sentinels, not their addresses.
-    pub fn for_family(
-        family: Family,
-        mut addr: impl FnMut(&str) -> usize,
-        mut contents: impl FnMut(&str) -> usize,
-    ) -> Consts {
+    /// is called only for [`Family::OpenMpi`].
+    pub fn for_family(family: Family, mut addr: impl FnMut(&str) -> usize) -> Consts {
         match family {
             Family::Mpich => Consts {
                 comm_world: 0x4400_0000,
@@ -203,8 +198,8 @@ impl Consts {
                 errors_return: 0x5400_0001,
                 status_ignore: 1,
                 in_place: usize::MAX,
-                unweighted: contents("MPI_UNWEIGHTED"),
-                weights_empty: contents("MPI_WEIGHTS_EMPTY"),
+                unweighted: 0,
+                weights_empty: 0,
                 any_source: -2,
                 any_tag: -1,
                 proc_null: -1,
@@ -547,6 +542,29 @@ impl Consts {
         }
     }
 
+    /// MPICH only: set `unweighted` and `weights_empty` to the pointer values stored in the
+    /// library's `MPI_UNWEIGHTED` and `MPI_WEIGHTS_EMPTY` variables (`extern int * const`);
+    /// `addr` resolves a symbol to its address, or 0 when it is missing (the field then stays 0
+    /// and the loader reports the missing symbol). A no-op for the other families, whose values
+    /// are literals.
+    ///
+    /// # Safety
+    ///
+    /// For [`Family::Mpich`], `addr` must return 0 or the address of a live pointer-sized
+    /// variable.
+    pub(crate) unsafe fn resolve_variable_contents(
+        &mut self,
+        family: Family,
+        mut addr: impl FnMut(&str) -> usize,
+    ) {
+        if family != Family::Mpich {
+            return;
+        }
+        let read = |a: usize| if a == 0 { 0 } else { *(a as *const usize) };
+        self.unweighted = read(addr("MPI_UNWEIGHTED"));
+        self.weights_empty = read(addr("MPI_WEIGHTS_EMPTY"));
+    }
+
     /// Whether `handle` may be passed to MPI as a communicator: not `0`, not the family's
     /// `MPI_COMM_NULL`. This is a check on the *encoding*, not an identity check (D4).
     pub fn comm_handle_is_plausible(&self, handle: usize) -> bool {
@@ -625,8 +643,8 @@ mod tests {
 
     #[test]
     fn tables_are_consistent_with_the_design() {
-        let m = Consts::for_family(Family::Mpich, |_| unreachable!(), |_| 0x2000);
-        let a = Consts::for_family(Family::StandardAbi, |_| unreachable!(), |_| 0x2000);
+        let m = Consts::for_family(Family::Mpich, |_| unreachable!());
+        let a = Consts::for_family(Family::StandardAbi, |_| unreachable!());
         assert_eq!(
             (m.comm_world, m.comm_self, m.comm_null),
             (0x44000000, 0x44000001, 0x04000000)
@@ -657,38 +675,45 @@ mod tests {
     #[test]
     fn pointer_sentinels_hold_the_family_value() {
         // MPICH 4.3.2 `src/include/mpi.h.in`: `MPI_IN_PLACE` is `(void *) -1`;
-        // `MPI_UNWEIGHTED` and `MPI_WEIGHTS_EMPTY` are `extern int * const` variables, so the
-        // table holds what they contain (here a fake value per name), never their address.
-        let mut read = Vec::new();
-        let m = Consts::for_family(
-            Family::Mpich,
-            |_| unreachable!(),
-            |n| {
-                read.push(n.to_string());
-                0x7000 + read.len()
-            },
-        );
+        // `MPI_UNWEIGHTED` and `MPI_WEIGHTS_EMPTY` are `extern int * const` variables, whose
+        // contents the loader step reads (here from local variables).
+        let (cell_a, cell_b) = (0x46618_usize, 0x22284_usize);
+        let mut m = Consts::for_family(Family::Mpich, |_| unreachable!());
         assert_eq!(m.in_place, usize::MAX);
-        assert_eq!(read, ["MPI_UNWEIGHTED", "MPI_WEIGHTS_EMPTY"]);
-        assert_eq!((m.unweighted, m.weights_empty), (0x7001, 0x7002));
-        // Open MPI 5.0.10 `ompi/include/mpi.h.in` and the standard ABI header: literals.
-        let a = Consts::for_family(Family::StandardAbi, |_| unreachable!(), |_| unreachable!());
+        let mut asked = Vec::new();
+        // SAFETY: the closure returns the addresses of the live locals above.
+        unsafe {
+            m.resolve_variable_contents(Family::Mpich, |n| {
+                asked.push(n.to_string());
+                match n {
+                    "MPI_UNWEIGHTED" => &cell_a as *const usize as usize,
+                    _ => &cell_b as *const usize as usize,
+                }
+            })
+        };
+        assert_eq!(asked, ["MPI_UNWEIGHTED", "MPI_WEIGHTS_EMPTY"]);
+        assert_eq!((m.unweighted, m.weights_empty), (cell_a, cell_b));
+        // A missing symbol (address 0) is not dereferenced.
+        let mut missing = Consts::for_family(Family::Mpich, |_| unreachable!());
+        unsafe { missing.resolve_variable_contents(Family::Mpich, |_| 0) };
+        assert_eq!((missing.unweighted, missing.weights_empty), (0, 0));
+        // Open MPI 5.0.10 `ompi/include/mpi.h.in` and the standard ABI header: literals, and the
+        // loader step leaves them alone.
+        let mut a = Consts::for_family(Family::StandardAbi, |_| unreachable!());
+        unsafe { a.resolve_variable_contents(Family::StandardAbi, |_| unreachable!()) };
         assert_eq!((a.in_place, a.unweighted, a.weights_empty), (1, 10, 11));
-        let o = Consts::for_family(Family::OpenMpi, |_| 0x1000, |_| unreachable!());
+        let mut o = Consts::for_family(Family::OpenMpi, |_| 0x1000);
+        unsafe { o.resolve_variable_contents(Family::OpenMpi, |_| unreachable!()) };
         assert_eq!((o.in_place, o.unweighted, o.weights_empty), (1, 2, 3));
     }
 
     #[test]
     fn open_mpi_constants_are_addresses_read_once() {
         let mut seen = Vec::new();
-        let o = Consts::for_family(
-            Family::OpenMpi,
-            |n| {
-                seen.push(n.to_string());
-                0x1000 + seen.len()
-            },
-            |_| unreachable!(),
-        );
+        let o = Consts::for_family(Family::OpenMpi, |n| {
+            seen.push(n.to_string());
+            0x1000 + seen.len()
+        });
         assert!(seen.contains(&"ompi_mpi_comm_world".to_string()));
         for op in ["ompi_mpi_op_min", "ompi_mpi_op_max", "ompi_mpi_op_sum"] {
             assert_eq!(seen.iter().filter(|n| *n == op).count(), 1, "{op}");
@@ -751,7 +776,7 @@ mod tests {
     fn mpich_scalar_datatype_handles_encode_their_size() {
         // `0x4c00ssnn`: builtin datatype, `ss` the size in bytes. The pair types are the
         // "direct" kind (`0x8c...`) and carry no size.
-        let m = Consts::for_family(Family::Mpich, |_| unreachable!(), |_| 0x2000);
+        let m = Consts::for_family(Family::Mpich, |_| unreachable!());
         for (name, h, size) in carried_datatypes!(m) {
             let h = h as u32;
             let pair = [
@@ -778,7 +803,7 @@ mod tests {
 
     #[test]
     fn standard_abi_datatype_and_op_handles_are_in_their_ranges() {
-        let a = Consts::for_family(Family::StandardAbi, |_| unreachable!(), |_| 0x2000);
+        let a = Consts::for_family(Family::StandardAbi, |_| unreachable!());
         for (name, h, _) in carried_datatypes!(a) {
             // `0x200` is MPI_DATATYPE_NULL; the predefined datatypes are `0x201..=0x2ff`.
             assert!((0x201..=0x2ff).contains(&h), "{name} = {h:#x}");
@@ -792,14 +817,10 @@ mod tests {
     fn carried_datatype_and_op_handles_are_distinct_in_every_family() {
         for family in [Family::Mpich, Family::StandardAbi, Family::OpenMpi] {
             let mut next = 0x1000;
-            let c = Consts::for_family(
-                family,
-                |_| {
-                    next += 0x100;
-                    next
-                },
-                |_| 0x2000,
-            );
+            let c = Consts::for_family(family, |_| {
+                next += 0x100;
+                next
+            });
             let mut all: Vec<(&str, usize)> = carried_datatypes!(c)
                 .into_iter()
                 .map(|(n, h, _)| (n, h))
@@ -835,7 +856,7 @@ mod tests {
 
     #[test]
     fn null_and_zero_handles_are_not_plausible() {
-        let m = Consts::for_family(Family::Mpich, |_| unreachable!(), |_| 0x2000);
+        let m = Consts::for_family(Family::Mpich, |_| unreachable!());
         assert!(!m.comm_handle_is_plausible(0));
         assert!(!m.comm_handle_is_plausible(m.comm_null));
         assert!(m.comm_handle_is_plausible(m.comm_world));
@@ -870,7 +891,7 @@ mod tests {
 
     #[test]
     fn mpich_handles_have_the_builtin_kind_and_the_object_class_of_their_field() {
-        let m = Consts::for_family(Family::Mpich, |_| unreachable!(), |_| 0x2000);
+        let m = Consts::for_family(Family::Mpich, |_| unreachable!());
         for (name, h, class) in mpich_builtin_handles(&m) {
             let h = h as u32;
             assert_eq!(h >> 30, 0b01, "{name} = {h:#x}: not a builtin handle");
@@ -899,7 +920,7 @@ mod tests {
 
     #[test]
     fn standard_abi_op_handles_are_in_the_op_range() {
-        let a = Consts::for_family(Family::StandardAbi, |_| unreachable!(), |_| 0x2000);
+        let a = Consts::for_family(Family::StandardAbi, |_| unreachable!());
         let ops = [a.op_min, a.op_max, a.op_sum];
         for op in ops {
             // 0x20 is MPI_OP_NULL; the predefined ops start above it.
