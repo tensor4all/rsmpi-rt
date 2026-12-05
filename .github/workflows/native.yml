@@ -21,11 +21,20 @@ jobs:
       # Both images, so the tables and reductions also run on the older libraries the support
       # floor names: ubuntu-24.04 has MPICH 4.2.x and Open MPI 4.1.6, ubuntu-latest (26.04 at
       # the time of writing) has MPICH 4.3.x and Open MPI 5.0.x.
+      #
+      # The ubuntu-24.04 MPICH leg is launched by Open MPI's mpirun (ci/mpiexec-via-openmpi.sh):
+      # that image's libmpich12 4.2.0 is built against PMIx, while its own hydra mpiexec only
+      # speaks PMI-1/2, so every process would come up as a singleton. The other legs keep
+      # their own mpiexec. See the comment in ci/mpiexec-via-openmpi.sh.
       matrix:
         include:
           - {image: ubuntu-latest, mpi_package: libmpich-dev, family: mpich-abi}
           - {image: ubuntu-latest, mpi_package: libopenmpi-dev, family: openmpi-abi}
-          - {image: ubuntu-24.04, mpi_package: libmpich-dev, family: mpich-abi}
+          - image: ubuntu-24.04
+            mpi_package: libmpich-dev
+            family: mpich-abi
+            launcher_package: openmpi-bin
+            mpiexec: ci/mpiexec-via-openmpi.sh
           - {image: ubuntu-24.04, mpi_package: libopenmpi-dev, family: openmpi-abi}
     steps:
       - uses: actions/checkout@v4
@@ -33,12 +42,14 @@ jobs:
       - name: Install MPI
         run: |
           sudo apt-get update
-          sudo apt-get install -y ${{ matrix.mpi_package }}
+          sudo apt-get install -y ${{ matrix.mpi_package }} ${{ matrix.launcher_package }}
           . /etc/os-release
           echo "image: ${PRETTY_NAME}"
-          dpkg-query -W -f='${Package} ${Version}\n' ${{ matrix.mpi_package }} 'libmpich12' 'libopenmpi3*' 2>/dev/null || true
+          dpkg-query -W -f='${Package} ${Version}\n' ${{ matrix.mpi_package }} 'libmpich12' 'libopenmpi3*' 'openmpi-bin' 2>/dev/null || true
       - name: Native scenarios
         env:
           # Fail if the loader resolves another family than this leg installed.
           RSMPI_NATIVE_EXPECT_FAMILY: ${{ matrix.family }}
+          # Empty on the legs that use their own mpiexec.
+          MPIEXEC: ${{ matrix.mpiexec }}
         run: ci/run-native-scenarios.sh

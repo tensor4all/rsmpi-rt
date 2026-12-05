@@ -46,6 +46,26 @@ find_binary() {
   printf '%s' "${found}"
 }
 
+# A launcher that does not connect the processes starts every one of them as a singleton, and
+# a scenario that needs only one rank would still pass. The binaries print one
+# `MPI library: <path> (<family>), N ranks` record (rank 0 only); every record in the log
+# ${3} must say exactly the number of ranks the launcher was asked for. A log without any
+# record is left to the callers' skip checks.
+check_rank_count() {
+  expected_ranks=$1
+  what=$2
+  if ! grep -aq '^MPI library: ' "${3}"; then
+    return 0
+  fi
+  if grep -a '^MPI library: ' "${3}" |
+    grep -avqE ", ${expected_ranks} ranks(,|\$)"; then
+    echo "${what}: launched with -n ${expected_ranks}, but the library record says otherwise:" >&2
+    grep -a '^MPI library: ' "${3}" >&2
+    echo "(the launcher did not connect the processes into one job)" >&2
+    exit 1
+  fi
+}
+
 TIMEOUT=$(command -v timeout || command -v gtimeout || true)
 if [ -z "${TIMEOUT}" ]; then
   echo "neither timeout nor gtimeout found" >&2
@@ -67,6 +87,7 @@ for n in 2 4; do
   rc=0
   "${TIMEOUT}" 120 "${MPIEXEC}" -n "${n}" "${binary}" >"${log}" 2>&1 || rc=$?
   cat "${log}"
+  check_rank_count "${n}" "native_collectives" "${log}"
   if [ "${rc}" -ne 0 ]; then
     if [ "${rc}" -eq 124 ]; then
       echo "native_collectives (-n ${n}) timed out after 120s" >&2
@@ -220,6 +241,7 @@ run_abort_scenarios() {
   rc=0
   "${TIMEOUT}" 120 "${MPIEXEC}" -n 2 "${abort_binary}" host >"${abort_log}" 2>&1 || rc=$?
   cat "${abort_log}"
+  check_rank_count 2 "native_abort host" "${abort_log}"
   [ "${rc}" -eq 0 ] || fail "host mode exited ${rc}, expected 0"
   [ "$(grep -ac ': MPI_Abort refused, collectives after it ok$' "${abort_log}")" -eq 2 ] ||
     fail "host mode: both ranks must report the refusal and the later collectives"
@@ -235,6 +257,7 @@ run_abort_scenarios() {
   RSMPI_ABORT_MARKER_DIR="${marker_dir}" \
     "${TIMEOUT}" 120 "${MPIEXEC}" -n 2 "${abort_binary}" standalone >"${abort_log}" 2>&1 || rc=$?
   cat "${abort_log}"
+  check_rank_count 2 "native_abort standalone" "${abort_log}"
   check_standalone_abort "${rc}"
   echo "native abort scenarios passed (host refused, standalone aborted)"
 }
