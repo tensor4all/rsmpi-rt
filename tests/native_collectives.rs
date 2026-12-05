@@ -113,6 +113,7 @@ const SCENARIOS: &[(&str, Scenario)] = &[
     ("attribute_keys", attribute_keys),
     ("type_match_size", type_match_size),
     ("combiner_named", combiner_named),
+    ("all_reduce_long_double", all_reduce_long_double),
 ];
 
 fn main() {
@@ -2150,4 +2151,195 @@ fn failed_match_leaves_the_output_alone(comm: &SimpleCommunicator) {
         datatype, sentinel,
         "a failed match leaves the output alone (rc {rc})"
     );
+}
+
+/// Reductions on the long-double types: `SUM` on `MPI_LONG_DOUBLE`, `MPI_C_LONG_DOUBLE_COMPLEX`
+/// and `MPI_CXX_LONG_DOUBLE_COMPLEX`, and `MAXLOC`/`MINLOC` on `MPI_LONG_DOUBLE_INT`.
+///
+/// Rust has no `long double`, so the inputs are small integers encoded as bytes in the layout
+/// of the target, and the result bytes are compared. Only the x86-64 layout (x87 80-bit extended
+/// precision in a 16-byte slot, Unix ABI) is encoded; any other target reports `NOT EXERCISED`
+/// rather than guess a layout.
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+fn all_reduce_long_double(comm: &SimpleCommunicator) {
+    /// An x87 extended-precision value in its 16-byte slot. Only the first 10 bytes carry the
+    /// value (64-bit mantissa with the explicit integer bit, then sign and 15-bit exponent); the
+    /// 6 padding bytes are unspecified in a result and are never compared.
+    #[repr(C, align(16))]
+    #[derive(Clone, Copy)]
+    struct LongDouble([u8; 16]);
+
+    impl LongDouble {
+        /// The exactly representable value of `magnitude`, negated if `negative`.
+        fn new(negative: bool, magnitude: u64) -> Self {
+            let mut bytes = [0u8; 16];
+            if magnitude != 0 {
+                let leading = magnitude.leading_zeros();
+                let mantissa = magnitude << leading;
+                let exponent = 16383 + (63 - leading) as u16 | (negative as u16) << 15;
+                bytes[..8].copy_from_slice(&mantissa.to_le_bytes());
+                bytes[8..10].copy_from_slice(&exponent.to_le_bytes());
+            }
+            LongDouble(bytes)
+        }
+
+        fn significant(&self) -> &[u8] {
+            &self.0[..10]
+        }
+    }
+
+    fn encode(n: i64) -> LongDouble {
+        LongDouble::new(n < 0, n.unsigned_abs())
+    }
+
+    /// `long double _Complex`: the real part, then the imaginary part.
+    #[repr(C, align(16))]
+    #[derive(Clone, Copy)]
+    struct Complex(LongDouble, LongDouble);
+
+    /// `struct { long double value; int index; }` as `MPI_LONG_DOUBLE_INT` lays it out.
+    #[repr(C, align(16))]
+    #[derive(Clone, Copy)]
+    struct LongDoubleInt {
+        value: LongDouble,
+        index: c_int,
+    }
+
+    // The layout the bytes below assume, as the library reports it: the data size and the
+    // extent (the slot of one element, with the padding).
+    let extent = |datatype: ffi::MPI_Datatype| {
+        let (mut lb, mut extent): (ffi::MPI_Aint, ffi::MPI_Aint) = (-1, -1);
+        check(
+            unsafe { ffi::MPI_Type_get_extent(datatype, &mut lb, &mut extent) },
+            "MPI_Type_get_extent",
+        );
+        assert_eq!(lb, 0, "lower bound");
+        extent as usize
+    };
+    let layouts = [
+        ("MPI_LONG_DOUBLE", ffi::RSMPI_LONG_DOUBLE(), 16, 16),
+        (
+            "MPI_C_LONG_DOUBLE_COMPLEX",
+            ffi::RSMPI_C_LONG_DOUBLE_COMPLEX(),
+            32,
+            32,
+        ),
+        (
+            "MPI_CXX_LONG_DOUBLE_COMPLEX",
+            ffi::RSMPI_CXX_LONG_DOUBLE_COMPLEX(),
+            32,
+            32,
+        ),
+        // 16 + 4 bytes of data; the int sits at offset 16 and the extent is padded to 32.
+        ("MPI_LONG_DOUBLE_INT", ffi::RSMPI_LONG_DOUBLE_INT(), 20, 32),
+    ];
+    for (name, datatype, size, expected_extent) in layouts {
+        let mut got: c_int = -1;
+        check(
+            unsafe { ffi::MPI_Type_size(datatype, &mut got) },
+            "MPI_Type_size",
+        );
+        assert_eq!(got as usize, size, "{name}: MPI_Type_size");
+        assert_eq!(extent(datatype), expected_extent, "{name}: extent");
+    }
+    assert_eq!(size_of::<LongDouble>(), 16);
+    assert_eq!(size_of::<Complex>(), 32);
+    assert_eq!(size_of::<LongDoubleInt>(), 32);
+
+    let rank = comm.rank();
+    let size = comm.size() as i64;
+    let sum = ffi::RSMPI_SUM();
+
+    // SUM. 2^60 + rank needs 61 mantissa bits, so a reduction that went through `f64` (53 bits)
+    // would lose the rank, and the sum of the ranks is not a power of two.
+    let base = 1i64 << 60;
+    let got = raw_all_reduce(
+        comm,
+        encode(base + rank as i64),
+        ffi::RSMPI_LONG_DOUBLE(),
+        sum,
+    );
+    let expected = encode(base * size + size * (size - 1) / 2);
+    assert_eq!(got.significant(), expected.significant(), "long double sum");
+
+    // Complex SUM, with a negative imaginary part: real 2^60 + rank, imaginary -(3 * rank + 1).
+    let mine = Complex(encode(base + rank as i64), encode(-(3 * rank as i64 + 1)));
+    let expected = Complex(
+        encode(base * size + size * (size - 1) / 2),
+        encode(-(3 * size * (size - 1) / 2 + size)),
+    );
+    for (name, datatype) in [
+        ("c long double complex", ffi::RSMPI_C_LONG_DOUBLE_COMPLEX()),
+        (
+            "cxx long double complex",
+            ffi::RSMPI_CXX_LONG_DOUBLE_COMPLEX(),
+        ),
+    ] {
+        let got = raw_all_reduce(comm, mine, datatype, sum);
+        assert_eq!(
+            got.0.significant(),
+            expected.0.significant(),
+            "{name}: real part"
+        );
+        assert_eq!(
+            got.1.significant(),
+            expected.1.significant(),
+            "{name}: imaginary part"
+        );
+    }
+
+    // MAXLOC and MINLOC. The values are multiples of 2^40, beyond what an `f64` mantissa keeps
+    // together with the unit offset, plus a negative set. Ties give the smaller index.
+    // Set 0: 3, 9, 9, 1 (tie for the maximum at 4 ranks; 3, 9 at 2 ranks).
+    // Set 1: 2, 5, 2, 5 (ties for both extremes at 4 ranks; 2, 5 at 2 ranks).
+    // Set 2: -3, -9, -9, -1, negative values (maximum -1 / -3, minimum -9, tie at ranks 1, 2).
+    let table: [[i64; 4]; 3] = [[3, 9, 9, 1], [2, 5, 2, 5], [-3, -9, -9, -1]];
+    for (set, row) in table.iter().enumerate() {
+        let n = comm.size() as usize;
+        let value = |r: usize| (row[r % 4] << 40) + 1;
+        // The expected pair: the first (smallest index) of the extreme values.
+        let mut max = 0;
+        let mut min = 0;
+        for r in 1..n {
+            if value(r) > value(max) {
+                max = r;
+            }
+            if value(r) < value(min) {
+                min = r;
+            }
+        }
+        assert_ne!(
+            max, min,
+            "long double int set {set}: inputs do not tell max from min"
+        );
+        let mine = LongDoubleInt {
+            value: encode(value(rank as usize)),
+            index: 100 + rank,
+        };
+        for (name, op, at) in [
+            ("maxloc", ffi::RSMPI_MAXLOC(), max),
+            ("minloc", ffi::RSMPI_MINLOC(), min),
+        ] {
+            let got = raw_all_reduce(comm, mine, ffi::RSMPI_LONG_DOUBLE_INT(), op);
+            assert_eq!(
+                got.value.significant(),
+                encode(value(at)).significant(),
+                "long double int set {set}: {name} value"
+            );
+            assert_eq!(
+                got.index,
+                100 + at as c_int,
+                "long double int set {set}: {name} index"
+            );
+        }
+    }
+}
+
+#[cfg(not(all(target_arch = "x86_64", not(windows))))]
+fn all_reduce_long_double(comm: &SimpleCommunicator) {
+    if comm.rank() == 0 {
+        println!(
+            "rank 0: all_reduce_long_double: NOT EXERCISED: long double layout of this target is not encoded"
+        );
+    }
 }
