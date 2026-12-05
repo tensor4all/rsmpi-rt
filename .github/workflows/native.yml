@@ -13,17 +13,20 @@ on:
 
 jobs:
   native:
-    name: native scenarios (${{ matrix.mpi_package }})
-    runs-on: ubuntu-latest
+    name: native scenarios (${{ matrix.image }}, ${{ matrix.mpi_package }})
+    runs-on: ${{ matrix.image }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
+      # Both images, so the tables and reductions also run on the older libraries the support
+      # floor names: ubuntu-24.04 has MPICH 4.2.x and Open MPI 4.1.6, ubuntu-latest (26.04 at
+      # the time of writing) has MPICH 4.3.x and Open MPI 5.0.x.
       matrix:
         include:
-          - mpi_package: libmpich-dev
-            family: mpich-abi
-          - mpi_package: libopenmpi-dev
-            family: openmpi-abi
+          - {image: ubuntu-latest, mpi_package: libmpich-dev, family: mpich-abi}
+          - {image: ubuntu-latest, mpi_package: libopenmpi-dev, family: openmpi-abi}
+          - {image: ubuntu-24.04, mpi_package: libmpich-dev, family: mpich-abi}
+          - {image: ubuntu-24.04, mpi_package: libopenmpi-dev, family: openmpi-abi}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -31,6 +34,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ${{ matrix.mpi_package }}
+          . /etc/os-release
+          echo "image: ${PRETTY_NAME}"
+          dpkg-query -W -f='${Package} ${Version}\n' ${{ matrix.mpi_package }} 'libmpich12' 'libopenmpi3*' 2>/dev/null || true
       - name: Native scenarios
         env:
           # Fail if the loader resolves another family than this leg installed.
