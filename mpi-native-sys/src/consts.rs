@@ -1,9 +1,10 @@
 //! Per-family predefined constants (docs/design/mpi-native-abi.md §2 and §4).
 //!
 //! MPICH ABI and standard ABI: integer literals from the family's `mpi.h`. Open MPI: the
-//! **addresses** of exported `ompi_*` data symbols, read once. Sources: MPICH 5.0.2 and
-//! Intel MPI 2021.19 headers; Open MPI 4.1.6 `mpi.h.in` and binary; `mpi-forum/mpi-abi-stubs`
-//! `d224b2bf` `mpi.h`.
+//! **addresses** of exported `ompi_*` data symbols, read once. Sources, one per family:
+//! MPICH `pmodels/mpich` `src/include/mpi.h.in` at v5.0.2 (error classes also checked at
+//! v4.2.3: identical); Intel MPI 2021.19 headers; Open MPI v4.1.6 `ompi/include/mpi.h.in` and
+//! binary; standard ABI `mpi-forum/mpi-abi-stubs` `d224b2bf` `mpi.h`.
 //!
 //! MPICH's `configure` writes the size of many datatypes into the handle (`0x4c00<size><index>`),
 //! and `MPI_DATATYPE_NULL` when the size is 0 or unknown (`PAC_SET_MPI_TYPE` in
@@ -924,8 +925,7 @@ mod tests {
         assert_eq!((m.err_pending, m.err_in_status), (18, 17));
         assert_eq!((a.err_pending, a.err_in_status), (18, 19));
         assert_eq!((o.err_pending, o.err_in_status), (19, 18));
-        // The family-defining classes. MPICH `src/include/mpi.h.in` (pmodels/mpich, tags v4.2.3
-        // and v5.0.2): INFO=28, INFO_KEY=29, INFO_VALUE=30, INFO_NOKEY=31 (its VALUE and NOKEY
+        // The family-defining classes (sources: see the module doc). MPICH: INFO=28, INFO_KEY=29, INFO_VALUE=30, INFO_NOKEY=31 (its VALUE and NOKEY
         // are the reverse of the standard ABI's), DISP=52, ASSERT=53, KEYVAL=48, NAME=33,
         // NO_MEM=34.
         assert_eq!(
@@ -947,9 +947,8 @@ mod tests {
             ),
             (52, 53, 48, 33, 34)
         );
-        // Standard ABI (`mpi-forum/mpi-abi-stubs` `d224b2bf`, `mpi.h`) and Open MPI (v4.1.6
-        // `ompi/include/mpi.h.in`): INFO=34, INFO_KEY=31, INFO_NOKEY=32, INFO_VALUE=33,
-        // DISP=26, ASSERT=22, KEYVAL=36, NAME=38, NO_MEM=39 (both headers read directly).
+        // Standard ABI and Open MPI (same numbers in both): INFO=34, INFO_KEY=31,
+        // INFO_NOKEY=32, INFO_VALUE=33, DISP=26, ASSERT=22, KEYVAL=36, NAME=38, NO_MEM=39.
         for c in [&a, &o] {
             assert_eq!(
                 (
