@@ -46,21 +46,56 @@ find_binary() {
   printf '%s' "${found}"
 }
 
-# A launcher that does not connect the processes starts every one of them as a singleton, and
-# a scenario that needs only one rank would still pass. The binaries print one
-# `MPI library: <path> (<family>), N ranks` record (rank 0 only); every record in the log
-# ${3} must say exactly the number of ranks the launcher was asked for. A log without any
-# record is left to the callers' skip checks.
-check_rank_count() {
-  expected_ranks=$1
-  what=$2
-  if ! grep -aq '^MPI library: ' "${3}"; then
-    return 0
+# The skip marker is read from the Rust source, the single place that defines it. An empty read
+# would make the skip match every empty line, so it fails the script.
+read_marker() {
+  marker=$(sed -n 's/^const SKIP_MARKER: &str = "\(.*\)";$/\1/p' "$1")
+  if [ -z "${marker}" ]; then
+    echo "could not read SKIP_MARKER from $1" >&2
+    exit 1
   fi
-  if grep -a '^MPI library: ' "${3}" |
+  printf '%s' "${marker}"
+}
+
+# The record check of one stage, on that stage's own log. The binaries print one
+# `MPI library: <path> (<family>), N ranks` record (rank 0 only, after `MPI_Init_thread`).
+# Fails closed:
+#   - a log without a record fails, except where the stage allows it by design (`absent_ok`: the
+#     pre-MPI_Init stage, where rank 0 dies before it could print one, and the standalone abort
+#     stage, whose own rule is in check_standalone_abort) or on the one skip path, the shared
+#     decision `no_mpi_library` below together with the binary's skip marker as a whole line
+#     (`grep -qxF`, the contract of ci/check-native-symbols.sh);
+#   - with RSMPI_NATIVE_EXPECT_FAMILY set, every record must name that family, so a leg cannot
+#     pass on another library, whatever launcher it used (the 24.04 MPICH leg is launched by
+#     ci/mpiexec-via-openmpi.sh and still has to show `(mpich-abi)`);
+#   - every record must say exactly the number of ranks the launcher was asked for: a launcher
+#     that does not connect the processes starts each one as a singleton, and a scenario that
+#     needs only one rank would still pass.
+# Usage: check_record <log> <ranks> <what> <absent_ok: 0|1>
+check_record() {
+  record_log=$1
+  expected_ranks=$2
+  what=$3
+  absent_ok=$4
+  if ! grep -aq '^MPI library: ' "${record_log}"; then
+    if [ "${no_mpi_library:-0}" -eq 1 ] && grep -aqxF "${collectives_skip_marker}" "${record_log}"; then
+      return 0
+    fi
+    [ "${absent_ok}" -eq 1 ] && return 0
+    echo "${what}: no 'MPI library: <path> (<family>), N ranks' record in the log" >&2
+    exit 1
+  fi
+  if [ -n "${RSMPI_NATIVE_EXPECT_FAMILY:-}" ] &&
+    grep -a '^MPI library: ' "${record_log}" |
+    grep -avqF " (${RSMPI_NATIVE_EXPECT_FAMILY}), "; then
+    echo "${what}: a library record does not name the expected family ${RSMPI_NATIVE_EXPECT_FAMILY}:" >&2
+    grep -a '^MPI library: ' "${record_log}" >&2
+    exit 1
+  fi
+  if grep -a '^MPI library: ' "${record_log}" |
     grep -avqE ", ${expected_ranks} ranks(,|\$)"; then
     echo "${what}: launched with -n ${expected_ranks}, but the library record says otherwise:" >&2
-    grep -a '^MPI library: ' "${3}" >&2
+    grep -a '^MPI library: ' "${record_log}" >&2
     echo "(the launcher did not connect the processes into one job)" >&2
     exit 1
   fi
@@ -82,37 +117,35 @@ log=$(mktemp)
 preinit_log=$(mktemp)
 abort_log=$(mktemp)
 trap 'rm -f "${log}" "${preinit_log}" "${abort_log}"; [ -z "${marker_dir:-}" ] || rm -rf "${marker_dir}"' EXIT
+# The skip decision, made once from the first main run and shared by every later run and stage:
+# no MPI library at all (the scenario binary printed its skip marker, no `MPI library:` record,
+# and no family is expected). The later stages skip on it and never decide on their own, so a
+# stage cannot skip while another one fails on the same machine, and when a library was found
+# no stage may skip (check_record fails a run without a record then).
+collectives_skip_marker=$(read_marker tests/native_collectives.rs)
+no_mpi_library=
 for n in 2 4; do
   echo "--- ${MPIEXEC} -n ${n}"
   rc=0
   "${TIMEOUT}" 120 "${MPIEXEC}" -n "${n}" "${binary}" >"${log}" 2>&1 || rc=$?
   cat "${log}"
-  check_rank_count "${n}" "native_collectives" "${log}"
   if [ "${rc}" -ne 0 ]; then
     if [ "${rc}" -eq 124 ]; then
       echo "native_collectives (-n ${n}) timed out after 120s" >&2
     fi
     exit "${rc}"
   fi
+  if [ -z "${no_mpi_library}" ]; then
+    no_mpi_library=0
+    if [ -z "${RSMPI_NATIVE_EXPECT_FAMILY:-}" ] &&
+      ! grep -aq '^MPI library: ' "${log}" &&
+      grep -aqxF "${collectives_skip_marker}" "${log}"; then
+      no_mpi_library=1
+    fi
+  fi
+  check_record "${log}" "${n}" "native_collectives" 0
 done
 echo "native scenarios passed on 2 and 4 ranks"
-
-# The skip decision, made once from the main run above and shared by every later stage: no MPI
-# library at all (the scenario binary printed its skip marker, no `MPI library:` record, and no
-# family is expected). The later stages skip on it and never decide on their own, so a stage
-# cannot skip while another one fails on the same machine, and when a library was found no
-# stage may skip.
-collectives_skip_marker=$(sed -n 's/^const SKIP_MARKER: &str = "\(.*\)";$/\1/p' tests/native_collectives.rs)
-if [ -z "${collectives_skip_marker}" ]; then
-  echo "could not read SKIP_MARKER from tests/native_collectives.rs" >&2
-  exit 1
-fi
-no_mpi_library=0
-if [ -z "${RSMPI_NATIVE_EXPECT_FAMILY:-}" ] &&
-  ! grep -aq '^MPI library: ' "${log}" &&
-  grep -aqxF "${collectives_skip_marker}" "${log}"; then
-  no_mpi_library=1
-fi
 
 # Symbol guard: every carried thunk must be exported by the library the scenarios loaded.
 ci/check-native-symbols.sh "${log}"
@@ -151,6 +184,9 @@ run_preinit_fail_scenario() {
     RSMPI_NATIVE_WATCHDOG_SECS="${RSMPI_NATIVE_WATCHDOG_SECS:-20}" \
     "${TIMEOUT}" -k 5 40 "${MPIEXEC}" -n 2 "${binary}" all_gather >"${preinit_log}" 2>&1 || rc=$?
   cat "${preinit_log}"
+  # Rank 0 dies before `MPI_Init_thread`, so no record is expected; one that does appear must
+  # still name the expected family and the two ranks.
+  check_record "${preinit_log}" 2 "native_collectives pre-MPI_Init" 1
   preinit_fail() {
     echo "native_collectives pre-MPI_Init failure: $1 (launcher status ${rc})" >&2
     exit 1
@@ -217,6 +253,11 @@ check_standalone_abort() {
   # What the launcher added to our own lines (`rank N: ...`, `MPI library: ...`). Nothing means
   # its output was lost in the teardown, which the marker files and status 7 stand in for.
   launcher_lines=$(grep -av -e '^rank [0-9]*: ' -e '^MPI library: ' "${abort_log}" || true)
+  # The record: when it came back it is checked in full (family, rank count). Missing is
+  # accepted (#28: the ranks' forwarded output can be lost while the launcher's own report
+  # survives); what decides then is the rule below: no launcher text at all, or the launcher's
+  # report naming MPI_Abort and the errorcode.
+  check_record "${abort_log}" 2 "native_abort standalone" 1
   if [ -z "${launcher_lines}" ]; then
     echo "native_abort: the launcher printed no abort report (output empty or only our own lines); relying on the marker files and the exit status ${status}"
     return 0
@@ -241,7 +282,7 @@ run_abort_scenarios() {
   rc=0
   "${TIMEOUT}" 120 "${MPIEXEC}" -n 2 "${abort_binary}" host >"${abort_log}" 2>&1 || rc=$?
   cat "${abort_log}"
-  check_rank_count 2 "native_abort host" "${abort_log}"
+  check_record "${abort_log}" 2 "native_abort host" 0
   [ "${rc}" -eq 0 ] || fail "host mode exited ${rc}, expected 0"
   [ "$(grep -ac ': MPI_Abort refused, collectives after it ok$' "${abort_log}")" -eq 2 ] ||
     fail "host mode: both ranks must report the refusal and the later collectives"
@@ -257,7 +298,6 @@ run_abort_scenarios() {
   RSMPI_ABORT_MARKER_DIR="${marker_dir}" \
     "${TIMEOUT}" 120 "${MPIEXEC}" -n 2 "${abort_binary}" standalone >"${abort_log}" 2>&1 || rc=$?
   cat "${abort_log}"
-  check_rank_count 2 "native_abort standalone" "${abort_log}"
   check_standalone_abort "${rc}"
   echo "native abort scenarios passed (host refused, standalone aborted)"
 }

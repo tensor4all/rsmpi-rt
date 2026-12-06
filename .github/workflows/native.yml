@@ -18,24 +18,32 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      # Both images, so the tables and reductions also run on the older libraries the support
-      # floor names: ubuntu-24.04 has MPICH 4.2.x and Open MPI 4.1.6, ubuntu-latest (26.04 at
-      # the time of writing) has MPICH 4.3.x and Open MPI 5.0.x.
+      # THE description of the lanes; README.md, CHANGELOG.md and mpi-native-sys/src/consts.rs
+      # point here and do not repeat the versions.
+      #
+      # Two pinned images, MPICH and Open MPI from apt on each, so the tables and reductions
+      # run on the older libraries of the support floor as well as on the newer ones. Versions
+      # as of 2026-12: ubuntu-24.04 has MPICH 4.2.0 and Open MPI 4.1.6, ubuntu-26.04 has
+      # MPICH 4.3.2 and Open MPI 5.0.10. `version_prefix` is the documented range of each leg;
+      # the `Check the MPI package versions` step fails when apt delivers another one, so a
+      # move of the packages is a CI failure and not a silent change of what a leg tests.
       #
       # The ubuntu-24.04 MPICH leg is launched by Open MPI's mpirun (ci/mpiexec-via-openmpi.sh):
       # that image's libmpich12 4.2.0 is built against PMIx, while its own hydra mpiexec only
       # speaks PMI-1/2, so every process would come up as a singleton. The other legs keep
-      # their own mpiexec. See the comment in ci/mpiexec-via-openmpi.sh.
+      # their own mpiexec. The family each leg must load is RSMPI_NATIVE_EXPECT_FAMILY, and
+      # ci/run-native-scenarios.sh fails unless the run reports it, with the right rank count.
       matrix:
         include:
-          - {image: ubuntu-latest, mpi_package: libmpich-dev, family: mpich-abi}
-          - {image: ubuntu-latest, mpi_package: libopenmpi-dev, family: openmpi-abi}
+          - {image: ubuntu-26.04, mpi_package: libmpich-dev, family: mpich-abi, version_prefix: "4.3."}
+          - {image: ubuntu-26.04, mpi_package: libopenmpi-dev, family: openmpi-abi, version_prefix: "5.0."}
           - image: ubuntu-24.04
             mpi_package: libmpich-dev
             family: mpich-abi
+            version_prefix: "4.2."
             launcher_package: openmpi-bin
             mpiexec: ci/mpiexec-via-openmpi.sh
-          - {image: ubuntu-24.04, mpi_package: libopenmpi-dev, family: openmpi-abi}
+          - {image: ubuntu-24.04, mpi_package: libopenmpi-dev, family: openmpi-abi, version_prefix: "4.1."}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -46,6 +54,14 @@ jobs:
           . /etc/os-release
           echo "image: ${PRETTY_NAME}"
           dpkg-query -W -f='${Package} ${Version}\n' ${{ matrix.mpi_package }} 'libmpich12' 'libopenmpi3*' 'openmpi-bin' 2>/dev/null || true
+      - name: Check the MPI package versions
+        run: |
+          version=$(dpkg-query -W -f='${Version}' ${{ matrix.mpi_package }})
+          echo "${{ matrix.mpi_package }} ${version}; documented range: ${{ matrix.version_prefix }}*"
+          case "${version}" in
+            ${{ matrix.version_prefix }}*) ;;
+            *) echo "::error::${{ matrix.mpi_package }} ${version} is outside the documented range ${{ matrix.version_prefix }}* of the ${{ matrix.image }} leg"; exit 1 ;;
+          esac
       - name: Native scenarios
         env:
           # Fail if the loader resolves another family than this leg installed.
