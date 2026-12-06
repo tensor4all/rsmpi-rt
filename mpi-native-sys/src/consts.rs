@@ -868,6 +868,51 @@ mod tests {
         assert_eq!((m.err_pending, m.err_in_status), (18, 17));
         assert_eq!((a.err_pending, a.err_in_status), (18, 19));
         assert_eq!((o.err_pending, o.err_in_status), (19, 18));
+        // The family-defining classes, from each family's own header: MPICH `mpi.h` (v3.4.3
+        // through v5.0.2) has INFO=28, INFO_KEY=29, INFO_VALUE=30, INFO_NOKEY=31 (its VALUE
+        // and NOKEY are the reverse of the standard ABI's), DISP=52, ASSERT=53, KEYVAL=48,
+        // NAME=33, NO_MEM=34.
+        assert_eq!(
+            (
+                m.err_info,
+                m.err_info_key,
+                m.err_info_value,
+                m.err_info_nokey
+            ),
+            (28, 29, 30, 31)
+        );
+        assert_eq!(
+            (
+                m.err_disp,
+                m.err_assert,
+                m.err_keyval,
+                m.err_name,
+                m.err_no_mem
+            ),
+            (52, 53, 48, 33, 34)
+        );
+        // Standard ABI and Open MPI: INFO=34, INFO_KEY=31, INFO_NOKEY=32, INFO_VALUE=33.
+        for c in [&a, &o] {
+            assert_eq!(
+                (
+                    c.err_info,
+                    c.err_info_key,
+                    c.err_info_nokey,
+                    c.err_info_value
+                ),
+                (34, 31, 32, 33)
+            );
+            assert_eq!(
+                (
+                    c.err_disp,
+                    c.err_assert,
+                    c.err_keyval,
+                    c.err_name,
+                    c.err_no_mem
+                ),
+                (26, 22, 36, 38, 39)
+            );
+        }
         assert_eq!(
             (m.err_lastcode, a.err_lastcode, o.err_lastcode),
             (0x3fff_ffff, 16383, 92)

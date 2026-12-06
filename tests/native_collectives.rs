@@ -1275,9 +1275,12 @@ fn error_class_values(_comm: &SimpleCommunicator) {
         last_code >= *values.last().expect("classes are not empty"),
         "MPI_ERR_LASTCODE bounds the classes"
     );
+    // MPI-4 §4.12.5: MPI_LASTUSEDCODE is the last error code in use, so it covers every
+    // predefined class. It is not compared with MPI_ERR_LASTCODE: that constant is only an upper
+    // bound on codes (0x3fffffff on MPICH), not a promise about the runtime's last-used code.
     assert!(
-        last_used >= last_code,
-        "MPI_LASTUSEDCODE {last_used} is below MPI_ERR_LASTCODE {last_code}"
+        last_used >= *values.last().expect("classes are not empty"),
+        "MPI_LASTUSEDCODE {last_used} is below the largest predefined class"
     );
     if comm_rank_zero() {
         println!(
@@ -1401,8 +1404,11 @@ fn attribute_keys(comm: &SimpleCommunicator) {
     );
     let last_used =
         world_int_attribute(ffi::RSMPI_LASTUSEDCODE()).expect("MPI_LASTUSEDCODE is always set");
+    // MPI-4 §4.12.5: the last used code is a valid error code: it covers the predefined classes
+    // (here at least MPI_ERR_UNKNOWN) and is at most MPI_ERR_LASTCODE. It is not required to
+    // reach MPI_ERR_LASTCODE (MPICH's is 0x3fffffff).
     assert!(
-        last_used >= ffi::RSMPI_ERR_LASTCODE(),
+        last_used >= ffi::RSMPI_ERR_UNKNOWN() && last_used <= ffi::RSMPI_ERR_LASTCODE(),
         "MPI_LASTUSEDCODE = {last_used}"
     );
     if comm.rank() == 0 {
@@ -1473,16 +1479,8 @@ fn type_match_size(comm: &SimpleCommunicator) {
 
 /// A predefined datatype reports `MPI_COMBINER_NAMED` and no integers, addresses or datatypes.
 fn combiner_named(_comm: &SimpleCommunicator) {
-    let types = [
-        ("byte", ffi::RSMPI_BYTE()),
-        ("int8", ffi::RSMPI_INT8_T()),
-        ("int32", ffi::RSMPI_INT32_T()),
-        ("uint64", ffi::RSMPI_UINT64_T()),
-        ("float", ffi::RSMPI_FLOAT()),
-        ("double", ffi::RSMPI_DOUBLE()),
-        ("c_bool", ffi::RSMPI_C_BOOL()),
-    ];
-    for (name, datatype) in types {
+    for entry in predefined_table() {
+        let (name, datatype) = (entry.name, (entry.datatype)());
         let (mut ints, mut addrs, mut types, mut combiner): (Count, Count, Count, Count) =
             (-1, -1, -1, -1);
         check(
