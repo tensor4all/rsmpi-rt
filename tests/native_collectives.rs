@@ -2224,17 +2224,6 @@ fn all_reduce_long_double(comm: &SimpleCommunicator) {
         index: c_int,
     }
 
-    // The layout the bytes below assume, as the library reports it: the data size and the
-    // extent (the slot of one element, with the padding).
-    let extent = |datatype: ffi::MPI_Datatype| {
-        let (mut lb, mut extent): (ffi::MPI_Aint, ffi::MPI_Aint) = (-1, -1);
-        check(
-            unsafe { ffi::MPI_Type_get_extent(datatype, &mut lb, &mut extent) },
-            "MPI_Type_get_extent",
-        );
-        assert_eq!(lb, 0, "lower bound");
-        extent as usize
-    };
     // Which handle this is, and the layout the bytes below assume, both as the library reports
     // them: the name (`MPI_Type_get_name`), the data size and the extent (the slot of one
     // element, with the padding). A swapped accessor fails the name, and every other
