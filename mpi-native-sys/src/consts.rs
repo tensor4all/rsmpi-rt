@@ -808,17 +808,73 @@ mod tests {
         assert_eq!((a.op_sum, a.op_min, a.op_max), (0x21, 0x22, 0x23));
     }
 
-    /// Every `err_*` field of the table as `(field, value)`, read from its `Debug` output so
-    /// the list cannot drift from the struct.
-    fn error_classes(c: &Consts) -> Vec<(String, c_int)> {
-        format!("{c:#?}")
-            .lines()
-            .filter_map(|line| {
-                let (name, value) = line.trim().trim_end_matches(',').split_once(": ")?;
-                name.starts_with("err_")
-                    .then(|| Some((name.to_string(), value.parse().ok()?)))?
-            })
-            .collect()
+    /// Every `err_*` field of the table as `(field, value)`. The list is spelled out here, so
+    /// the compiler rejects a renamed field; the `len() == 58` check in the caller catches a
+    /// class added to `Consts` and not to this list.
+    fn error_classes(c: &Consts) -> Vec<(&'static str, c_int)> {
+        macro_rules! classes {
+            ($($f:ident),+ $(,)?) => { vec![$((stringify!($f), c.$f)),+] };
+        }
+        classes!(
+            err_access,
+            err_amode,
+            err_arg,
+            err_assert,
+            err_bad_file,
+            err_base,
+            err_buffer,
+            err_comm,
+            err_conversion,
+            err_count,
+            err_dims,
+            err_disp,
+            err_dup_datarep,
+            err_file,
+            err_file_exists,
+            err_file_in_use,
+            err_group,
+            err_info,
+            err_info_key,
+            err_info_nokey,
+            err_info_value,
+            err_intern,
+            err_in_status,
+            err_io,
+            err_keyval,
+            err_lastcode,
+            err_locktype,
+            err_name,
+            err_not_same,
+            err_no_mem,
+            err_no_space,
+            err_no_such_file,
+            err_op,
+            err_other,
+            err_pending,
+            err_port,
+            err_quota,
+            err_rank,
+            err_read_only,
+            err_request,
+            err_rma_attach,
+            err_rma_conflict,
+            err_rma_flavor,
+            err_rma_range,
+            err_rma_shared,
+            err_rma_sync,
+            err_root,
+            err_service,
+            err_size,
+            err_spawn,
+            err_tag,
+            err_topology,
+            err_truncate,
+            err_type,
+            err_unknown,
+            err_unsupported_datarep,
+            err_unsupported_operation,
+            err_win
+        )
     }
 
     #[test]
@@ -839,7 +895,7 @@ mod tests {
             assert_eq!(values.len(), classes.len(), "{family:?}: classes collide");
             for (name, v) in &classes {
                 assert!(*v >= 1, "{family:?}: {name} = {v} is not above MPI_SUCCESS");
-                if name != "err_lastcode" {
+                if *name != "err_lastcode" {
                     assert!(*v < c.err_lastcode, "{family:?}: {name} = {v} >= LASTCODE");
                 }
             }
@@ -868,10 +924,10 @@ mod tests {
         assert_eq!((m.err_pending, m.err_in_status), (18, 17));
         assert_eq!((a.err_pending, a.err_in_status), (18, 19));
         assert_eq!((o.err_pending, o.err_in_status), (19, 18));
-        // The family-defining classes, from each family's own header: MPICH `mpi.h` (v3.4.3
-        // through v5.0.2) has INFO=28, INFO_KEY=29, INFO_VALUE=30, INFO_NOKEY=31 (its VALUE
-        // and NOKEY are the reverse of the standard ABI's), DISP=52, ASSERT=53, KEYVAL=48,
-        // NAME=33, NO_MEM=34.
+        // The family-defining classes. MPICH `src/include/mpi.h.in` (pmodels/mpich, tags v4.2.3
+        // and v5.0.2): INFO=28, INFO_KEY=29, INFO_VALUE=30, INFO_NOKEY=31 (its VALUE and NOKEY
+        // are the reverse of the standard ABI's), DISP=52, ASSERT=53, KEYVAL=48, NAME=33,
+        // NO_MEM=34.
         assert_eq!(
             (
                 m.err_info,
@@ -891,7 +947,9 @@ mod tests {
             ),
             (52, 53, 48, 33, 34)
         );
-        // Standard ABI and Open MPI: INFO=34, INFO_KEY=31, INFO_NOKEY=32, INFO_VALUE=33.
+        // Standard ABI (`mpi-forum/mpi-abi-stubs` `d224b2bf`, `mpi.h`) and Open MPI (v4.1.6
+        // `ompi/include/mpi.h.in`): INFO=34, INFO_KEY=31, INFO_NOKEY=32, INFO_VALUE=33,
+        // DISP=26, ASSERT=22, KEYVAL=36, NAME=38, NO_MEM=39 (both headers read directly).
         for c in [&a, &o] {
             assert_eq!(
                 (
