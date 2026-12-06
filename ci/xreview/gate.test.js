@@ -1,0 +1,96 @@
+// Run: node --test ci/xreview/
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const { evaluate } = require("./gate.js");
+
+const pr23 = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures", "pr23-1a03dfa7.json"), "utf8"));
+const HEAD = pr23.head;
+const OLD = "0123456789abcdef0123456789abcdef01234567";
+let nextId = 9000000000;
+const comment = (body, at, extra = {}) => ({ id: nextId++, created_at: at, user: { login: "someone", type: "User" }, body, ...extra });
+const ev = (over = {}) => evaluate({ head: HEAD, labels: pr23.labels, comments: pr23.comments, reviews: [], ...over });
+
+test("pinned #23 timeline as it stands: the two void APPROVEs still read green (no RETRACTED marker yet)", () => {
+  // Documents the gap: the retraction prose has no marker, so the gate cannot know. Fixture ids 3 and 5 are the APPROVEs.
+  const r = ev();
+  assert.strictEqual(r.approved, true);
+  assert.strictEqual(r.kind, "APPROVE");
+  // ...and prose mentions of `VERDICT: APPROVE` in the retraction comments are NOT verdicts: only 2 verdicts exist.
+  assert.strictEqual(r.ignored, 0);
+});
+
+test("pinned #23 timeline + a RETRACTED marker after the second APPROVE: red, and xreview:requested is untouched", () => {
+  const marker = comment(`RETRACTED: ${HEAD.slice(0, 8)}\nBoth VERDICT: APPROVE comments at this head are void.`, "2026-12-06T10:00:00Z");
+  const r = ev({ comments: [...pr23.comments, marker] });
+  assert.strictEqual(r.approved, false);
+  assert.strictEqual(r.retracted, true);
+  assert.strictEqual(r.kind, null);
+  assert.strictEqual(r.ignored, 2);
+  assert.deepStrictEqual(pr23.labels, ["xreview:requested"]);
+});
+
+test("a RETRACTED marker with a full-length sha works; one for another head does not", () => {
+  const full = comment(`RETRACTED: ${HEAD}`, "2026-12-06T10:00:00Z");
+  assert.strictEqual(ev({ comments: [...pr23.comments, full] }).approved, false);
+  const other = comment(`RETRACTED: ${OLD.slice(0, 8)}`, "2026-12-06T10:00:00Z");
+  assert.strictEqual(ev({ comments: [...pr23.comments, other] }).approved, true);
+});
+
+test("a new APPROVE after the retraction reopens the gate; a REJECT after it keeps it shut", () => {
+  const marker = comment(`RETRACTED: ${HEAD.slice(0, 8)}`, "2026-12-06T10:00:00Z");
+  const ok = comment(`VERDICT: APPROVE at ${HEAD.slice(0, 8)}`, "2026-12-06T11:00:00Z");
+  assert.strictEqual(ev({ comments: [...pr23.comments, marker, ok] }).approved, true);
+  const no = comment(`VERDICT: REJECT at ${HEAD.slice(0, 8)}`, "2026-12-06T12:00:00Z");
+  assert.strictEqual(ev({ comments: [...pr23.comments, marker, ok, no] }).approved, false);
+});
+
+test("only the newest head-matching verdict counts: APPROVE then CHANGES_REQUESTED is red", () => {
+  const a = comment(`VERDICT: APPROVE at ${HEAD.slice(0, 8)}`, "2026-12-06T10:00:00Z");
+  const c = comment(`VERDICT: CHANGES_REQUESTED at ${HEAD.slice(0, 8)}`, "2026-12-06T10:05:00Z");
+  const r = evaluate({ head: HEAD, comments: [a, c] });
+  assert.strictEqual(r.approved, false);
+  assert.strictEqual(r.kind, "CHANGES_REQUESTED");
+});
+
+test("APPROVEs at an older head, or naming no head, are ignored", () => {
+  const old = comment(`VERDICT: APPROVE at ${OLD.slice(0, 8)}`, "2026-12-06T10:00:00Z");
+  const bare = comment("VERDICT: APPROVE", "2026-12-06T10:01:00Z");
+  const r = evaluate({ head: HEAD, comments: [old, bare] });
+  assert.strictEqual(r.approved, false);
+  assert.strictEqual(r.kind, null);
+  // an older-head APPROVE written after a head-matching REJECT does not displace it
+  const rej = comment(`VERDICT: REJECT at ${HEAD.slice(0, 8)}`, "2026-12-06T09:00:00Z");
+  assert.strictEqual(evaluate({ head: HEAD, comments: [rej, old] }).kind, "REJECT");
+});
+
+test("prose, quotes and inline code are not verdicts or markers", () => {
+  const prose = comment(`> VERDICT: APPROVE at ${HEAD.slice(0, 8)}\nThe \`VERDICT: APPROVE at ${HEAD.slice(0, 8)}\` line is void.\nnot RETRACTED: ${HEAD.slice(0, 8)}`, "2026-12-06T10:00:00Z");
+  const r = evaluate({ head: HEAD, comments: [prose] });
+  assert.strictEqual(r.kind, null);
+  assert.strictEqual(r.retracted, false);
+});
+
+test("bot comments are ignored", () => {
+  const bot = comment(`VERDICT: APPROVE at ${HEAD.slice(0, 8)}`, "2026-12-06T10:00:00Z", { user: { login: "github-actions[bot]", type: "Bot" } });
+  assert.strictEqual(evaluate({ head: HEAD, comments: [bot] }).approved, false);
+});
+
+test("xreview:retracted label is a hard veto even over a fresh APPROVE", () => {
+  const ok = comment(`VERDICT: APPROVE at ${HEAD.slice(0, 8)}`, "2026-12-06T10:00:00Z");
+  const r = evaluate({ head: HEAD, labels: ["xreview:requested", "xreview:retracted"], comments: [ok] });
+  assert.strictEqual(r.approved, false);
+  assert.strictEqual(r.vetoed, true);
+});
+
+test("formal reviews count only at the current head; DISMISSED ones not at all", () => {
+  const rv = (state, commit_id, at, id) => ({ id, state, commit_id, submitted_at: at, body: "", user: { login: "r", type: "User" } });
+  assert.strictEqual(evaluate({ head: HEAD, reviews: [rv("APPROVED", HEAD, "2026-12-06T10:00:00Z", 1)] }).approved, true);
+  assert.strictEqual(evaluate({ head: HEAD, reviews: [rv("APPROVED", OLD, "2026-12-06T10:00:00Z", 1)] }).approved, false);
+  assert.strictEqual(evaluate({ head: HEAD, reviews: [rv("DISMISSED", HEAD, "2026-12-06T10:00:00Z", 1)] }).approved, false);
+  const approve = rv("APPROVED", HEAD, "2026-12-06T10:00:00Z", 1);
+  const changes = rv("CHANGES_REQUESTED", HEAD, "2026-12-06T10:30:00Z", 2);
+  assert.strictEqual(evaluate({ head: HEAD, reviews: [approve, changes] }).approved, false);
+});

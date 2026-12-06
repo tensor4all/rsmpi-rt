@@ -1,0 +1,16 @@
+name: xreview gate tests
+on:
+  pull_request:
+    paths: ["ci/xreview/**", ".github/workflows/xreview-*.yml"]
+  push:
+    branches: [main]
+    paths: ["ci/xreview/**", ".github/workflows/xreview-*.yml"]
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test ci/xreview/gate.test.js

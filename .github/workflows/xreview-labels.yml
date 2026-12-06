@@ -1,5 +1,9 @@
-# Keep the xreview labels and the "verdict at head" check on every PR of this repository, whoever reviews: the shared
-# workflow in tensor4all/.github does it. A push makes the check red again until the new head is approved.
+# Keep the xreview labels and the "verdict at head" check on every PR of this repository, whoever reviews.
+# The gate is local (ci/xreview/gate.js, tested by xreview-gate-test.yml) instead of the shared workflow in
+# tensor4all/.github, so that a retraction sticks (rsmpi-rt#27): only the newest VERDICT that names the current head
+# counts, a line-initial `RETRACTED: <sha>` voids the verdicts at that head written before it, and an
+# `xreview:retracted` label is a veto. `xreview:requested` is never removed by this job.
+# A push makes the check red again until the new head is approved.
 name: xreview labels
 on:
   pull_request:
@@ -15,4 +19,10 @@ permissions:
   checks: write
 jobs:
   labels:
-    uses: tensor4all/.github/.github/workflows/xreview-labels.yml@main
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            await require("./ci/xreview/gate.js").run({ github, context });
