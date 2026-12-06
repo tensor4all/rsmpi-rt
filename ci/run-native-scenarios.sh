@@ -51,7 +51,7 @@ echo "scenario binary: ${binary}"
 echo "launcher: ${MPIEXEC}; MPI_NATIVE_LIB=${MPI_NATIVE_LIB:-<unset>}; RSMPI_NATIVE_EXPECT_FAMILY=${RSMPI_NATIVE_EXPECT_FAMILY:-<unset>}"
 
 log=$(mktemp)
-trap 'rm -f "${log}"' EXIT
+trap 'rm -f "${log}"; [ -z "${marker_dir:-}" ] || rm -rf "${marker_dir}"' EXIT
 for n in 2 4; do
   echo "--- ${MPIEXEC} -n ${n}"
   if ! "${MPIEXEC}" -n "${n}" "${binary}" >"${log}" 2>&1; then
@@ -93,6 +93,46 @@ skipped() {
     grep -aqxF "${abort_skip_marker}" "${log}"
 }
 
+# Checks of the standalone run: launcher exit status ${1}, output in ${log}, marker files in
+# ${marker_dir}.
+#
+# The launcher's exit status must be the errorcode, 7. Open MPI's mpirun returns the exit status
+# of the lowest rank that ended non-zero (its documented rule), and the MPI standard advises that
+# a Unix environment handle MPI_Abort's errorcode "as a return errorcode from the main program"
+# (MPI-4.1, section 11.4.2); it does not require it. Hydra documents nothing: 7 there is measured
+# only, on every CI leg of both families. Anything else is a different ending: 139/134 a crash,
+# 3 an orderly exit, 1 a launcher failure.
+check_standalone_abort() {
+  status=$1
+  echo "native_abort: standalone launcher exit status ${status}"
+  [ "${status}" -ne 0 ] || fail "standalone mode exited 0: MPI_Abort did not stop the job"
+  [ "${status}" -ne 124 ] || fail "standalone mode timed out: MPI_Abort did not stop the job"
+  [ "${status}" -ne 101 ] || fail "standalone mode exited 101: a panic, not the launcher, ended the job"
+  [ "${status}" -eq 7 ] ||
+    fail "standalone mode exited ${status}, expected the MPI_Abort errorcode 7 (a crash or another failure?)"
+  [ "$(cat "${marker_dir}/reached" 2>/dev/null)" = "reached MPI_Abort with errorcode 7" ] ||
+    fail "standalone mode: rank 0 never reached the call (no marker file)"
+  set -- "${marker_dir}"/survived.r* "${marker_dir}"/panicked.r*
+  for f in "$@"; do
+    [ ! -e "${f}" ] || fail "standalone mode: ${f##*/} exists: a rank survived or panicked"
+  done
+  ! grep -aq 'survived' "${log}" || fail "standalone mode: a rank survived MPI_Abort"
+  ! grep -aEq 'panicked|UnsupportedMpiCall' "${log}" ||
+    fail "standalone mode: a panic, not the launcher, ended the job"
+  # What the launcher added to our own lines (`rank N: ...`, `MPI library: ...`). Nothing means
+  # its output was lost in the teardown, which the marker files and status 7 stand in for.
+  launcher_lines=$(grep -av -e '^rank [0-9]*: ' -e '^MPI library: ' "${log}" || true)
+  if [ -z "${launcher_lines}" ]; then
+    echo "native_abort: the launcher printed no abort report (output empty or only our own lines); relying on the marker files and the exit status ${status}"
+    return 0
+  fi
+  # The launcher's abort report must name MPI_Abort and the code.
+  printf '%s\n' "${launcher_lines}" | grep -aqi 'mpi_abort' ||
+    fail "standalone mode: no launcher abort report naming MPI_Abort"
+  printf '%s\n' "${launcher_lines}" | grep -aEqi '(errorcode:? |MPI_COMM_WORLD, )7\b' ||
+    fail "standalone mode: the launcher's abort report does not show errorcode 7"
+}
+
 # A skip ends only this function (`return 0`), never the script, so a section added after it
 # still runs.
 run_abort_scenarios() {
@@ -110,24 +150,18 @@ run_abort_scenarios() {
   [ "$(grep -ac ': MPI_Abort refused, collectives after it ok$' "${log}")" -eq 2 ] ||
     fail "host mode: both ranks must report the refusal and the later collectives"
 
-  # standalone: the call is real. The job must be torn down by the launcher's own abort report,
-  # not by a panic or a crash, and no rank may get past the call.
+  # standalone: the call is real. The job must be torn down by the launcher, not by a panic or a
+  # crash, and no rank may get past the call. The launcher forwards stdout through pipes and can
+  # lose it when the abort tears the job down (an empty log was seen on MPICH), so the facts
+  # that must be proven come from files the ranks write and sync (RSMPI_ABORT_MARKER_DIR, see
+  # tests/native_abort.rs); the launcher's own report is required whenever it came back at all.
   echo "--- ${MPIEXEC} -n 2 native_abort standalone"
+  marker_dir=$(mktemp -d)
   rc=0
-  "${TIMEOUT}" 120 "${MPIEXEC}" -n 2 "${abort_binary}" standalone >"${log}" 2>&1 || rc=$?
+  RSMPI_ABORT_MARKER_DIR="${marker_dir}" \
+    "${TIMEOUT}" 120 "${MPIEXEC}" -n 2 "${abort_binary}" standalone >"${log}" 2>&1 || rc=$?
   cat "${log}"
-  [ "${rc}" -ne 0 ] || fail "standalone mode exited 0: MPI_Abort did not stop the job"
-  [ "${rc}" -ne 124 ] || fail "standalone mode timed out: MPI_Abort did not stop the job"
-  grep -aq '^rank 0: about to abort with errorcode 7$' "${log}" ||
-    fail "standalone mode: rank 0 never reached the call"
-  ! grep -aq 'survived' "${log}" || fail "standalone mode: a rank survived MPI_Abort"
-  ! grep -aEq 'panicked|UnsupportedMpiCall' "${log}" ||
-    fail "standalone mode: a panic, not the launcher, ended the job"
-  # The launcher's abort report, not our own marker line, must name MPI_Abort and the code.
-  grep -av '^rank 0: about to abort' "${log}" | grep -aqi 'mpi_abort' ||
-    fail "standalone mode: no launcher abort report naming MPI_Abort"
-  grep -av '^rank 0: about to abort' "${log}" | grep -aEqi '(errorcode:? |MPI_COMM_WORLD, )7\b' ||
-    fail "standalone mode: the launcher's abort report does not show errorcode 7"
+  check_standalone_abort "${rc}"
   echo "native abort scenarios passed (host refused, standalone aborted)"
 }
 run_abort_scenarios

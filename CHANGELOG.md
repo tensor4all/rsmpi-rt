@@ -14,6 +14,18 @@ loaded family's own value, read once from its table, and the thunks pass it thro
 them. `RSMPI_BOTTOM`, `RSMPI_STATUSES_IGNORE`, `RSMPI_ERRCODES_IGNORE`, `RSMPI_ARGV_NULL`,
 `RSMPI_ARGVS_NULL` and the `RSMPI_F_*` status sentinels stay stubs; `coverage.md` gives the reason of each.
 
+The standalone `MPI_Abort` check no longer depends on the launcher forwarding the ranks' output.
+One CI run came back with completely empty output, because the abort tore the job down before the
+launcher had forwarded it. Rank 0 now writes and syncs a `reached` file before the call, and
+`survived.r<rank>` and `panicked.r<rank>` files record a survivor or a panic, all in
+`RSMPI_ABORT_MARKER_DIR` (a fresh temporary directory made by `ci/run-native-scenarios.sh`). The
+script requires the marker and no `survived.r*` or `panicked.r*` file, and requires the launcher's
+exit status to be the errorcode 7 (measured on every CI leg of both families; Open MPI's `mpirun`
+documents it), which also rejects a crash (139, 134), 101, 124 and an orderly exit. It still
+requires the launcher's abort report naming `MPI_Abort` and errorcode 7 whenever the launcher
+printed anything of its own; when the output is empty or holds only our own `rank N: ...` and `MPI
+library: ...` lines, it accepts that with a notice in the log (#10).
+
 The MPICH predefined-datatype table of `mpi-native-sys` is one `configure`'s values; the support
 floor is now stated as an assumption in the `consts` module docs, together with the lanes that do
 not exercise the constants (standard ABI, Open MPI 4.x, Intel MPI, no reduction with long-double
