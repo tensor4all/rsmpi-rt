@@ -60,6 +60,7 @@ OUT_HANDLE_KINDS = {
     "MPI_Info_free": {"info": "hio"},
     # Scenario `pointer_sentinels`: the graph is freed with the hand-written MPI_Comm_free.
     "MPI_Dist_graph_create_adjacent": {"comm_dist_graph": "ho"},
+    "MPI_Type_match_size": {"datatype": "ho"},
 }
 
 # Sentinel-carrying pointer arguments, by parameter name.

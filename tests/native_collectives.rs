@@ -73,6 +73,11 @@ const SCENARIOS: &[(&str, Scenario)] = &[
     ("all_reduce_maxloc_minloc", all_reduce_maxloc_minloc),
     ("in_place", in_place),
     ("dist_graph_weights", dist_graph_weights),
+    ("error_class_values", error_class_values),
+    ("errors_raised", errors_raised),
+    ("attribute_keys", attribute_keys),
+    ("type_match_size", type_match_size),
+    ("combiner_named", combiner_named),
 ];
 
 fn main() {
@@ -1448,4 +1453,415 @@ fn dist_graph_weights(comm: &SimpleCommunicator) {
         "empty neighbour lists"
     );
     free(graph);
+}
+
+/// Every predefined error class the backend carries, except `MPI_ERR_LASTCODE`.
+fn error_classes() -> Vec<(&'static str, Count)> {
+    vec![
+        ("ERR_ACCESS", ffi::RSMPI_ERR_ACCESS()),
+        ("ERR_AMODE", ffi::RSMPI_ERR_AMODE()),
+        ("ERR_ARG", ffi::RSMPI_ERR_ARG()),
+        ("ERR_ASSERT", ffi::RSMPI_ERR_ASSERT()),
+        ("ERR_BAD_FILE", ffi::RSMPI_ERR_BAD_FILE()),
+        ("ERR_BASE", ffi::RSMPI_ERR_BASE()),
+        ("ERR_BUFFER", ffi::RSMPI_ERR_BUFFER()),
+        ("ERR_COMM", ffi::RSMPI_ERR_COMM()),
+        ("ERR_CONVERSION", ffi::RSMPI_ERR_CONVERSION()),
+        ("ERR_COUNT", ffi::RSMPI_ERR_COUNT()),
+        ("ERR_DIMS", ffi::RSMPI_ERR_DIMS()),
+        ("ERR_DISP", ffi::RSMPI_ERR_DISP()),
+        ("ERR_DUP_DATAREP", ffi::RSMPI_ERR_DUP_DATAREP()),
+        ("ERR_FILE", ffi::RSMPI_ERR_FILE()),
+        ("ERR_FILE_EXISTS", ffi::RSMPI_ERR_FILE_EXISTS()),
+        ("ERR_FILE_IN_USE", ffi::RSMPI_ERR_FILE_IN_USE()),
+        ("ERR_GROUP", ffi::RSMPI_ERR_GROUP()),
+        ("ERR_INFO", ffi::RSMPI_ERR_INFO()),
+        ("ERR_INFO_KEY", ffi::RSMPI_ERR_INFO_KEY()),
+        ("ERR_INFO_NOKEY", ffi::RSMPI_ERR_INFO_NOKEY()),
+        ("ERR_INFO_VALUE", ffi::RSMPI_ERR_INFO_VALUE()),
+        ("ERR_INTERN", ffi::RSMPI_ERR_INTERN()),
+        ("ERR_IN_STATUS", ffi::RSMPI_ERR_IN_STATUS()),
+        ("ERR_IO", ffi::RSMPI_ERR_IO()),
+        ("ERR_KEYVAL", ffi::RSMPI_ERR_KEYVAL()),
+        ("ERR_LOCKTYPE", ffi::RSMPI_ERR_LOCKTYPE()),
+        ("ERR_NAME", ffi::RSMPI_ERR_NAME()),
+        ("ERR_NOT_SAME", ffi::RSMPI_ERR_NOT_SAME()),
+        ("ERR_NO_MEM", ffi::RSMPI_ERR_NO_MEM()),
+        ("ERR_NO_SPACE", ffi::RSMPI_ERR_NO_SPACE()),
+        ("ERR_NO_SUCH_FILE", ffi::RSMPI_ERR_NO_SUCH_FILE()),
+        ("ERR_OP", ffi::RSMPI_ERR_OP()),
+        ("ERR_OTHER", ffi::RSMPI_ERR_OTHER()),
+        ("ERR_PENDING", ffi::RSMPI_ERR_PENDING()),
+        ("ERR_PORT", ffi::RSMPI_ERR_PORT()),
+        ("ERR_QUOTA", ffi::RSMPI_ERR_QUOTA()),
+        ("ERR_RANK", ffi::RSMPI_ERR_RANK()),
+        ("ERR_READ_ONLY", ffi::RSMPI_ERR_READ_ONLY()),
+        ("ERR_REQUEST", ffi::RSMPI_ERR_REQUEST()),
+        ("ERR_RMA_ATTACH", ffi::RSMPI_ERR_RMA_ATTACH()),
+        ("ERR_RMA_CONFLICT", ffi::RSMPI_ERR_RMA_CONFLICT()),
+        ("ERR_RMA_FLAVOR", ffi::RSMPI_ERR_RMA_FLAVOR()),
+        ("ERR_RMA_RANGE", ffi::RSMPI_ERR_RMA_RANGE()),
+        ("ERR_RMA_SHARED", ffi::RSMPI_ERR_RMA_SHARED()),
+        ("ERR_RMA_SYNC", ffi::RSMPI_ERR_RMA_SYNC()),
+        ("ERR_ROOT", ffi::RSMPI_ERR_ROOT()),
+        ("ERR_SERVICE", ffi::RSMPI_ERR_SERVICE()),
+        ("ERR_SIZE", ffi::RSMPI_ERR_SIZE()),
+        ("ERR_SPAWN", ffi::RSMPI_ERR_SPAWN()),
+        ("ERR_TAG", ffi::RSMPI_ERR_TAG()),
+        ("ERR_TOPOLOGY", ffi::RSMPI_ERR_TOPOLOGY()),
+        ("ERR_TRUNCATE", ffi::RSMPI_ERR_TRUNCATE()),
+        ("ERR_TYPE", ffi::RSMPI_ERR_TYPE()),
+        ("ERR_UNKNOWN", ffi::RSMPI_ERR_UNKNOWN()),
+        (
+            "ERR_UNSUPPORTED_DATAREP",
+            ffi::RSMPI_ERR_UNSUPPORTED_DATAREP(),
+        ),
+        (
+            "ERR_UNSUPPORTED_OPERATION",
+            ffi::RSMPI_ERR_UNSUPPORTED_OPERATION(),
+        ),
+        ("ERR_WIN", ffi::RSMPI_ERR_WIN()),
+    ]
+}
+
+/// The integer value of a predefined attribute of `MPI_COMM_WORLD`, or `None` when the library
+/// does not set it (`flag == 0`).
+fn world_int_attribute(key: Count) -> Option<Count> {
+    let mut value: *mut std::os::raw::c_void = ptr::null_mut();
+    let mut flag: Count = -1;
+    check(
+        unsafe {
+            ffi::MPI_Comm_get_attr(
+                ffi::RSMPI_COMM_WORLD(),
+                key,
+                &mut value as *mut _ as *mut std::os::raw::c_void,
+                &mut flag,
+            )
+        },
+        "MPI_Comm_get_attr",
+    );
+    if flag == 0 {
+        return None;
+    }
+    assert!(!value.is_null(), "attribute {key} is set but null");
+    Some(unsafe { *(value as *const Count) })
+}
+
+/// Each carried error class is its own class, has an error string, and lies between
+/// `MPI_SUCCESS`, `MPI_ERR_LASTCODE` and the `MPI_LASTUSEDCODE` attribute.
+fn error_class_values(_comm: &SimpleCommunicator) {
+    let classes = error_classes();
+    let last_code = ffi::RSMPI_ERR_LASTCODE();
+    let last_used = world_int_attribute(ffi::RSMPI_LASTUSEDCODE())
+        .expect("MPI_LASTUSEDCODE is always set on MPI_COMM_WORLD");
+    for (name, c) in &classes {
+        assert!(
+            *c > ffi::RSMPI_SUCCESS(),
+            "{name} = {c} is not above MPI_SUCCESS"
+        );
+        assert!(
+            *c <= last_code,
+            "{name} = {c} exceeds MPI_ERR_LASTCODE {last_code}"
+        );
+        let mut class: Count = -1;
+        check(
+            unsafe { ffi::MPI_Error_class(*c, &mut class) },
+            "MPI_Error_class",
+        );
+        assert_eq!(class, *c, "MPI_Error_class({name})");
+        // 1024 is above MPI_MAX_ERROR_STRING of every family (at most 512).
+        let mut buffer = [0 as std::os::raw::c_char; 1024];
+        let mut len: Count = -1;
+        check(
+            unsafe { ffi::MPI_Error_string(*c, buffer.as_mut_ptr(), &mut len) },
+            "MPI_Error_string",
+        );
+        assert!(
+            len > 0 && (len as usize) < buffer.len(),
+            "error string of {name}: length {len}"
+        );
+    }
+    let mut values: Vec<Count> = classes.iter().map(|(_, c)| *c).collect();
+    values.sort_unstable();
+    values.dedup();
+    assert_eq!(values.len(), classes.len(), "error classes are distinct");
+    assert!(
+        last_code >= *values.last().expect("classes are not empty"),
+        "MPI_ERR_LASTCODE bounds the classes"
+    );
+    // MPI-4 §4.12.5: MPI_LASTUSEDCODE is the last error code in use, so it covers every
+    // predefined class. It is not compared with MPI_ERR_LASTCODE: that constant is only an upper
+    // bound on codes (0x3fffffff on MPICH), not a promise about the runtime's last-used code.
+    assert!(
+        last_used >= *values.last().expect("classes are not empty"),
+        "MPI_LASTUSEDCODE {last_used} is below the largest predefined class"
+    );
+    if comm_rank_zero() {
+        println!(
+            "error classes: {} checked, MPI_ERR_LASTCODE {last_code}, MPI_LASTUSEDCODE {last_used}",
+            classes.len()
+        );
+    }
+}
+
+fn comm_rank_zero() -> bool {
+    let mut rank: Count = -1;
+    unsafe { ffi::MPI_Comm_rank(ffi::RSMPI_COMM_WORLD(), &mut rank) };
+    rank == 0
+}
+
+/// Real errors, reported through `MPI_ERRORS_RETURN` on a communicator of its own (freed on
+/// return, as in `errors_return`): the class of the returned code is the accessor's value. Every
+/// failing call is rejected by argument checking before it communicates, on every rank alike. A
+/// library that does not reject a call is reported in the output and not failed.
+fn errors_raised(comm: &SimpleCommunicator) {
+    let dup = comm.duplicate();
+    let raw = dup.as_raw();
+    check(
+        unsafe { ffi::MPI_Comm_set_errhandler(raw, ffi::RSMPI_ERRORS_RETURN()) },
+        "MPI_Comm_set_errhandler",
+    );
+    let size = dup.size();
+    let data = [1i32; 2];
+    let int_type = i32::equivalent_datatype().as_raw();
+    let any_data = data.as_ptr() as *const std::os::raw::c_void;
+    let mut buffer = [0i32; 2];
+    let any_buffer = buffer.as_mut_ptr() as *mut std::os::raw::c_void;
+
+    type Call<'a> = Box<dyn Fn() -> Count + 'a>;
+    let cases: Vec<(&str, Count, Call)> = vec![
+        (
+            "MPI_Send to rank `size`",
+            ffi::RSMPI_ERR_RANK(),
+            Box::new(|| unsafe { ffi::MPI_Send(any_data, 1, int_type, size, 0, raw) }),
+        ),
+        (
+            "MPI_Iprobe with tag -5",
+            ffi::RSMPI_ERR_TAG(),
+            Box::new(|| unsafe {
+                let (mut flag, mut status): (Count, std::mem::MaybeUninit<ffi::MPI_Status>) =
+                    (0, std::mem::MaybeUninit::zeroed());
+                ffi::MPI_Iprobe(
+                    ffi::RSMPI_ANY_SOURCE(),
+                    -5,
+                    raw,
+                    &mut flag,
+                    status.as_mut_ptr(),
+                )
+            }),
+        ),
+        (
+            "MPI_Send with count -1",
+            ffi::RSMPI_ERR_COUNT(),
+            Box::new(|| unsafe { ffi::MPI_Send(any_data, -1, int_type, 0, 0, raw) }),
+        ),
+        (
+            "MPI_Send with MPI_DATATYPE_NULL",
+            ffi::RSMPI_ERR_TYPE(),
+            Box::new(|| unsafe {
+                ffi::MPI_Send(any_data, 1, ffi::RSMPI_DATATYPE_NULL(), 0, 0, raw)
+            }),
+        ),
+        (
+            "MPI_Bcast with root `size`",
+            ffi::RSMPI_ERR_ROOT(),
+            Box::new(|| unsafe { ffi::MPI_Bcast(any_buffer, 1, int_type, size, raw) }),
+        ),
+        (
+            "MPI_Send of a null buffer",
+            ffi::RSMPI_ERR_BUFFER(),
+            Box::new(|| unsafe { ffi::MPI_Send(ptr::null(), 1, int_type, 0, 0, raw) }),
+        ),
+    ];
+    // A rejected call must return the accessor's class. A call the library does not reject
+    // (no parameter checking) is reported and skipped, not failed.
+    for (what, expected, call) in &cases {
+        let rc = call();
+        if rc == ffi::RSMPI_SUCCESS() {
+            println!(
+                "rank {}: errors_raised: {what}: NOT EXERCISED: not rejected by this library",
+                dup.rank()
+            );
+            continue;
+        }
+        let mut class: Count = -1;
+        check(
+            unsafe { ffi::MPI_Error_class(rc, &mut class) },
+            "MPI_Error_class",
+        );
+        assert_eq!(class, *expected, "{what}: class of rc {rc}");
+    }
+
+    // The communicator still works after the failed calls.
+    let mut sum = 0i32;
+    dup.all_reduce_into(&1, &mut sum, SystemOperation::sum());
+    assert_eq!(sum, size, "all_reduce after the failed calls");
+}
+
+/// The predefined attribute keys of `MPI_COMM_WORLD` return what the standard allows.
+fn attribute_keys(comm: &SimpleCommunicator) {
+    let size = comm.size();
+    let any_source = ffi::RSMPI_ANY_SOURCE();
+    let proc_null = ffi::RSMPI_PROC_NULL();
+    let rank_like = |v: Count| (0..size).contains(&v) || v == any_source || v == proc_null;
+
+    // Standard allows leaving it unset; both CI libraries set it, so it is required here.
+    let wtime = world_int_attribute(ffi::RSMPI_WTIME_IS_GLOBAL())
+        .expect("MPI_WTIME_IS_GLOBAL is set by every library on the CI lanes");
+    assert!(wtime == 0 || wtime == 1, "MPI_WTIME_IS_GLOBAL = {wtime}");
+    let io = world_int_attribute(ffi::RSMPI_IO()).expect("MPI_IO is always set");
+    assert!(rank_like(io), "MPI_IO = {io}");
+    let host = world_int_attribute(ffi::RSMPI_HOST()).expect("MPI_HOST is always set");
+    assert!(
+        (0..size).contains(&host) || host == proc_null,
+        "MPI_HOST = {host}"
+    );
+    let last_used =
+        world_int_attribute(ffi::RSMPI_LASTUSEDCODE()).expect("MPI_LASTUSEDCODE is always set");
+    // MPI-4 §4.12.5: the last used code is a valid error code: it covers the predefined classes
+    // (here at least MPI_ERR_UNKNOWN) and is at most MPI_ERR_LASTCODE. It is not required to
+    // reach MPI_ERR_LASTCODE (MPICH's is 0x3fffffff).
+    assert!(
+        last_used >= ffi::RSMPI_ERR_UNKNOWN() && last_used <= ffi::RSMPI_ERR_LASTCODE(),
+        "MPI_LASTUSEDCODE = {last_used}"
+    );
+    if comm.rank() == 0 {
+        println!("attributes: IO {io}, HOST {host}, LASTUSEDCODE {last_used}");
+    }
+}
+
+/// `MPI_Type_match_size` returns a datatype of the requested size for each type class.
+fn type_match_size(comm: &SimpleCommunicator) {
+    failed_match_leaves_the_output_alone(comm);
+    // (class name, class, size)
+    let cases = [
+        ("INTEGER", ffi::RSMPI_TYPECLASS_INTEGER(), 4),
+        ("INTEGER", ffi::RSMPI_TYPECLASS_INTEGER(), 8),
+        ("REAL", ffi::RSMPI_TYPECLASS_REAL(), 4),
+        ("REAL", ffi::RSMPI_TYPECLASS_REAL(), 8),
+        ("COMPLEX", ffi::RSMPI_TYPECLASS_COMPLEX(), 8),
+        ("COMPLEX", ffi::RSMPI_TYPECLASS_COMPLEX(), 16),
+    ];
+    for (name, class, size) in cases {
+        let mut datatype = ffi::RSMPI_DATATYPE_NULL();
+        let rc = unsafe { ffi::MPI_Type_match_size(class, size, &mut datatype) };
+        check(rc, &format!("MPI_Type_match_size({name}, {size})"));
+        assert_ne!(
+            datatype,
+            ffi::RSMPI_DATATYPE_NULL(),
+            "{name} {size}: null datatype"
+        );
+        let mut bytes: Count = -1;
+        check(
+            unsafe { ffi::MPI_Type_size(datatype, &mut bytes) },
+            "MPI_Type_size",
+        );
+        assert_eq!(bytes, size, "{name} {size}: size of the matched type");
+        // The libraries return Fortran datatypes. For the 8- and 16-byte cases MPICH and Open MPI
+        // agree on the exact one; for the 4-byte INTEGER and REAL and the 8-byte COMPLEX MPICH
+        // returns the sized type (`MPI_INTEGER4`, ...) and Open MPI the default one (`MPI_INTEGER`,
+        // ...), which has the same size.
+        let allowed: &[(&str, ffi::MPI_Datatype)] = match (name, size) {
+            ("INTEGER", 4) => &[
+                ("INTEGER4", ffi::RSMPI_INTEGER4()),
+                ("INTEGER", ffi::RSMPI_INTEGER()),
+            ],
+            ("INTEGER", 8) => &[("INTEGER8", ffi::RSMPI_INTEGER8())],
+            ("REAL", 4) => &[("REAL4", ffi::RSMPI_REAL4()), ("REAL", ffi::RSMPI_REAL())],
+            ("REAL", 8) => &[("REAL8", ffi::RSMPI_REAL8())],
+            ("COMPLEX", 8) => &[
+                ("COMPLEX8", ffi::RSMPI_COMPLEX8()),
+                ("COMPLEX", ffi::RSMPI_COMPLEX()),
+            ],
+            ("COMPLEX", 16) => &[("COMPLEX16", ffi::RSMPI_COMPLEX16())],
+            _ => unreachable!("every case is listed"),
+        };
+        let matched = allowed.iter().find(|(_, h)| *h == datatype);
+        assert!(
+            matched.is_some(),
+            "{name} {size}: handle {datatype:#x} is none of {:?}",
+            allowed.iter().map(|(n, _)| *n).collect::<Vec<_>>()
+        );
+        if comm.rank() == 0 {
+            println!(
+                "MPI_Type_match_size({name}, {size}): size {bytes}; is MPI_{}",
+                matched.map_or("?", |(n, _)| *n)
+            );
+        }
+    }
+}
+
+/// A predefined datatype reports `MPI_COMBINER_NAMED` and no integers, addresses or datatypes.
+fn combiner_named(_comm: &SimpleCommunicator) {
+    for entry in predefined_table() {
+        let (name, datatype) = (entry.name, (entry.datatype)());
+        let (mut ints, mut addrs, mut types, mut combiner): (Count, Count, Count, Count) =
+            (-1, -1, -1, -1);
+        check(
+            unsafe {
+                ffi::MPI_Type_get_envelope(
+                    datatype,
+                    &mut ints,
+                    &mut addrs,
+                    &mut types,
+                    &mut combiner,
+                )
+            },
+            "MPI_Type_get_envelope",
+        );
+        assert_eq!(combiner, ffi::RSMPI_COMBINER_NAMED(), "{name}: combiner");
+        assert_eq!((ints, addrs, types), (0, 0, 0), "{name}: envelope counts");
+    }
+}
+
+/// A failing `MPI_Type_match_size` (an invalid type class) must not write its output. The call
+/// has no communicator, so its error goes to the handler of `MPI_COMM_WORLD` or `MPI_COMM_SELF`:
+/// both are set to `MPI_ERRORS_RETURN` for the call and restored afterwards. A library that does
+/// not reject the type class is reported and skipped.
+fn failed_match_leaves_the_output_alone(comm: &SimpleCommunicator) {
+    const INVALID_CLASS: Count = 9999;
+    // An error that belongs to no communicator is reported through the handler of
+    // MPI_COMM_WORLD or MPI_COMM_SELF, depending on the library (MPI 4.x: MPI_COMM_SELF).
+    // Set MPI_ERRORS_RETURN on both and restore what was found afterwards.
+    let saved: Vec<(ffi::MPI_Comm, ffi::MPI_Errhandler)> =
+        [ffi::RSMPI_COMM_WORLD(), ffi::RSMPI_COMM_SELF()]
+            .into_iter()
+            .map(|c| {
+                let mut handler: ffi::MPI_Errhandler = 0;
+                check(
+                    unsafe { ffi::MPI_Comm_get_errhandler(c, &mut handler) },
+                    "MPI_Comm_get_errhandler",
+                );
+                check(
+                    unsafe { ffi::MPI_Comm_set_errhandler(c, ffi::RSMPI_ERRORS_RETURN()) },
+                    "MPI_Comm_set_errhandler",
+                );
+                (c, handler)
+            })
+            .collect();
+    // A recognisable value that is not a datatype handle of any family.
+    let sentinel = ffi::RSMPI_DATATYPE_NULL();
+    let mut datatype = sentinel;
+    let rc = unsafe { ffi::MPI_Type_match_size(INVALID_CLASS, 4, &mut datatype) };
+    for (c, mut handler) in saved {
+        check(
+            unsafe { ffi::MPI_Comm_set_errhandler(c, handler) },
+            "MPI_Comm_set_errhandler (restore)",
+        );
+        check(
+            unsafe { ffi::MPI_Errhandler_free(&mut handler) },
+            "MPI_Errhandler_free",
+        );
+    }
+    if rc == ffi::RSMPI_SUCCESS() {
+        println!(
+            "rank {}: type_match_size: failed match: NOT EXERCISED: an invalid type class was not rejected by this library",
+            comm.rank()
+        );
+        return;
+    }
+    assert_eq!(
+        datatype, sentinel,
+        "a failed match leaves the output alone (rc {rc})"
+    );
 }

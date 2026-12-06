@@ -126,6 +126,233 @@ constant!(
     max_library_version_string
 );
 
+// Error classes.
+constant!(RSMPI_ERR_ACCESS, RSMPI_ERR_ACCESS_fn, c_int, err_access);
+constant!(RSMPI_ERR_AMODE, RSMPI_ERR_AMODE_fn, c_int, err_amode);
+constant!(RSMPI_ERR_ARG, RSMPI_ERR_ARG_fn, c_int, err_arg);
+constant!(RSMPI_ERR_ASSERT, RSMPI_ERR_ASSERT_fn, c_int, err_assert);
+constant!(
+    RSMPI_ERR_BAD_FILE,
+    RSMPI_ERR_BAD_FILE_fn,
+    c_int,
+    err_bad_file
+);
+constant!(RSMPI_ERR_BASE, RSMPI_ERR_BASE_fn, c_int, err_base);
+constant!(RSMPI_ERR_BUFFER, RSMPI_ERR_BUFFER_fn, c_int, err_buffer);
+constant!(RSMPI_ERR_COMM, RSMPI_ERR_COMM_fn, c_int, err_comm);
+constant!(
+    RSMPI_ERR_CONVERSION,
+    RSMPI_ERR_CONVERSION_fn,
+    c_int,
+    err_conversion
+);
+constant!(RSMPI_ERR_COUNT, RSMPI_ERR_COUNT_fn, c_int, err_count);
+constant!(RSMPI_ERR_DIMS, RSMPI_ERR_DIMS_fn, c_int, err_dims);
+constant!(RSMPI_ERR_DISP, RSMPI_ERR_DISP_fn, c_int, err_disp);
+constant!(
+    RSMPI_ERR_DUP_DATAREP,
+    RSMPI_ERR_DUP_DATAREP_fn,
+    c_int,
+    err_dup_datarep
+);
+constant!(RSMPI_ERR_FILE, RSMPI_ERR_FILE_fn, c_int, err_file);
+constant!(
+    RSMPI_ERR_FILE_EXISTS,
+    RSMPI_ERR_FILE_EXISTS_fn,
+    c_int,
+    err_file_exists
+);
+constant!(
+    RSMPI_ERR_FILE_IN_USE,
+    RSMPI_ERR_FILE_IN_USE_fn,
+    c_int,
+    err_file_in_use
+);
+constant!(RSMPI_ERR_GROUP, RSMPI_ERR_GROUP_fn, c_int, err_group);
+constant!(RSMPI_ERR_INFO, RSMPI_ERR_INFO_fn, c_int, err_info);
+constant!(
+    RSMPI_ERR_INFO_KEY,
+    RSMPI_ERR_INFO_KEY_fn,
+    c_int,
+    err_info_key
+);
+constant!(
+    RSMPI_ERR_INFO_NOKEY,
+    RSMPI_ERR_INFO_NOKEY_fn,
+    c_int,
+    err_info_nokey
+);
+constant!(
+    RSMPI_ERR_INFO_VALUE,
+    RSMPI_ERR_INFO_VALUE_fn,
+    c_int,
+    err_info_value
+);
+constant!(RSMPI_ERR_INTERN, RSMPI_ERR_INTERN_fn, c_int, err_intern);
+constant!(
+    RSMPI_ERR_IN_STATUS,
+    RSMPI_ERR_IN_STATUS_fn,
+    c_int,
+    err_in_status
+);
+constant!(RSMPI_ERR_IO, RSMPI_ERR_IO_fn, c_int, err_io);
+constant!(RSMPI_ERR_KEYVAL, RSMPI_ERR_KEYVAL_fn, c_int, err_keyval);
+constant!(
+    RSMPI_ERR_LASTCODE,
+    RSMPI_ERR_LASTCODE_fn,
+    c_int,
+    err_lastcode
+);
+constant!(
+    RSMPI_ERR_LOCKTYPE,
+    RSMPI_ERR_LOCKTYPE_fn,
+    c_int,
+    err_locktype
+);
+constant!(RSMPI_ERR_NAME, RSMPI_ERR_NAME_fn, c_int, err_name);
+constant!(
+    RSMPI_ERR_NOT_SAME,
+    RSMPI_ERR_NOT_SAME_fn,
+    c_int,
+    err_not_same
+);
+constant!(RSMPI_ERR_NO_MEM, RSMPI_ERR_NO_MEM_fn, c_int, err_no_mem);
+constant!(
+    RSMPI_ERR_NO_SPACE,
+    RSMPI_ERR_NO_SPACE_fn,
+    c_int,
+    err_no_space
+);
+constant!(
+    RSMPI_ERR_NO_SUCH_FILE,
+    RSMPI_ERR_NO_SUCH_FILE_fn,
+    c_int,
+    err_no_such_file
+);
+constant!(RSMPI_ERR_OP, RSMPI_ERR_OP_fn, c_int, err_op);
+constant!(RSMPI_ERR_OTHER, RSMPI_ERR_OTHER_fn, c_int, err_other);
+constant!(RSMPI_ERR_PENDING, RSMPI_ERR_PENDING_fn, c_int, err_pending);
+constant!(RSMPI_ERR_PORT, RSMPI_ERR_PORT_fn, c_int, err_port);
+constant!(RSMPI_ERR_QUOTA, RSMPI_ERR_QUOTA_fn, c_int, err_quota);
+constant!(RSMPI_ERR_RANK, RSMPI_ERR_RANK_fn, c_int, err_rank);
+constant!(
+    RSMPI_ERR_READ_ONLY,
+    RSMPI_ERR_READ_ONLY_fn,
+    c_int,
+    err_read_only
+);
+constant!(RSMPI_ERR_REQUEST, RSMPI_ERR_REQUEST_fn, c_int, err_request);
+constant!(
+    RSMPI_ERR_RMA_ATTACH,
+    RSMPI_ERR_RMA_ATTACH_fn,
+    c_int,
+    err_rma_attach
+);
+constant!(
+    RSMPI_ERR_RMA_CONFLICT,
+    RSMPI_ERR_RMA_CONFLICT_fn,
+    c_int,
+    err_rma_conflict
+);
+constant!(
+    RSMPI_ERR_RMA_FLAVOR,
+    RSMPI_ERR_RMA_FLAVOR_fn,
+    c_int,
+    err_rma_flavor
+);
+constant!(
+    RSMPI_ERR_RMA_RANGE,
+    RSMPI_ERR_RMA_RANGE_fn,
+    c_int,
+    err_rma_range
+);
+constant!(
+    RSMPI_ERR_RMA_SHARED,
+    RSMPI_ERR_RMA_SHARED_fn,
+    c_int,
+    err_rma_shared
+);
+constant!(
+    RSMPI_ERR_RMA_SYNC,
+    RSMPI_ERR_RMA_SYNC_fn,
+    c_int,
+    err_rma_sync
+);
+constant!(RSMPI_ERR_ROOT, RSMPI_ERR_ROOT_fn, c_int, err_root);
+constant!(RSMPI_ERR_SERVICE, RSMPI_ERR_SERVICE_fn, c_int, err_service);
+constant!(RSMPI_ERR_SIZE, RSMPI_ERR_SIZE_fn, c_int, err_size);
+constant!(RSMPI_ERR_SPAWN, RSMPI_ERR_SPAWN_fn, c_int, err_spawn);
+constant!(RSMPI_ERR_TAG, RSMPI_ERR_TAG_fn, c_int, err_tag);
+constant!(
+    RSMPI_ERR_TOPOLOGY,
+    RSMPI_ERR_TOPOLOGY_fn,
+    c_int,
+    err_topology
+);
+constant!(
+    RSMPI_ERR_TRUNCATE,
+    RSMPI_ERR_TRUNCATE_fn,
+    c_int,
+    err_truncate
+);
+constant!(RSMPI_ERR_TYPE, RSMPI_ERR_TYPE_fn, c_int, err_type);
+constant!(RSMPI_ERR_UNKNOWN, RSMPI_ERR_UNKNOWN_fn, c_int, err_unknown);
+constant!(
+    RSMPI_ERR_UNSUPPORTED_DATAREP,
+    RSMPI_ERR_UNSUPPORTED_DATAREP_fn,
+    c_int,
+    err_unsupported_datarep
+);
+constant!(
+    RSMPI_ERR_UNSUPPORTED_OPERATION,
+    RSMPI_ERR_UNSUPPORTED_OPERATION_fn,
+    c_int,
+    err_unsupported_operation
+);
+constant!(RSMPI_ERR_WIN, RSMPI_ERR_WIN_fn, c_int, err_win);
+
+// Predefined attribute keys (`MPI_TAG_UB`, `MPI_APPNUM` and `MPI_UNIVERSE_SIZE` are above).
+constant!(RSMPI_HOST, RSMPI_HOST_fn, c_int, host);
+constant!(RSMPI_IO, RSMPI_IO_fn, c_int, io);
+constant!(
+    RSMPI_WTIME_IS_GLOBAL,
+    RSMPI_WTIME_IS_GLOBAL_fn,
+    c_int,
+    wtime_is_global
+);
+constant!(
+    RSMPI_LASTUSEDCODE,
+    RSMPI_LASTUSEDCODE_fn,
+    c_int,
+    lastusedcode
+);
+
+// Type classes of `MPI_Type_match_size` and the combiner of a predefined datatype.
+constant!(
+    RSMPI_TYPECLASS_INTEGER,
+    RSMPI_TYPECLASS_INTEGER_fn,
+    c_int,
+    typeclass_integer
+);
+constant!(
+    RSMPI_TYPECLASS_REAL,
+    RSMPI_TYPECLASS_REAL_fn,
+    c_int,
+    typeclass_real
+);
+constant!(
+    RSMPI_TYPECLASS_COMPLEX,
+    RSMPI_TYPECLASS_COMPLEX_fn,
+    c_int,
+    typeclass_complex
+);
+constant!(
+    RSMPI_COMBINER_NAMED,
+    RSMPI_COMBINER_NAMED_fn,
+    c_int,
+    combiner_named
+);
+
 constant!(RSMPI_BYTE, RSMPI_BYTE_fn, MPI_Datatype, byte);
 constant!(RSMPI_INT8_T, RSMPI_INT8_T_fn, MPI_Datatype, int8_t);
 constant!(RSMPI_INT16_T, RSMPI_INT16_T_fn, MPI_Datatype, int16_t);

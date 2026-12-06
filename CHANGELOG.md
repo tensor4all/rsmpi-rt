@@ -95,6 +95,15 @@ datatypes are returned as the family defines them; the scenarios assume an MPI l
 with Fortran support. `MPI_REPLACE`, `MPI_NO_OP` (one-sided accumulate) and `MPI_OP_NULL` stay
 stubs.
 
+The `mpi-native-sys-backend` now carries, per family, the 58 predefined error classes
+(`RSMPI_ERR_*`, all defined by MPICH, Open MPI and the standard ABI; the MPI-4 classes are not
+part of `ffi`), the attribute keys `RSMPI_HOST`, `RSMPI_IO`, `RSMPI_WTIME_IS_GLOBAL` and
+`RSMPI_LASTUSEDCODE`, the type classes `RSMPI_TYPECLASS_*` with `MPI_Type_match_size` (a generated thunk whose `datatype` out-handle is on the `ho` allowlist), and
+`RSMPI_COMBINER_NAMED`. The numbers differ between the families (MPICH numbers `TYPECLASS_REAL`
+before `TYPECLASS_INTEGER`, and `MPI_ERR_LASTCODE` is 92 in Open MPI, 16383 in the standard ABI and `0x3fffffff` in MPICH), so every
+accessor reads the identified family's table. Five new scenarios in `tests/native_collectives.rs`
+exercise them under `mpiexec`. The other `RSMPI_COMBINER_*` stay stubs.
+
 ## 0.9.0
 
 **Breaking.** The MPItrampoline/MPIwrapper backend is removed: the `mpi-rt-sys-backend` feature

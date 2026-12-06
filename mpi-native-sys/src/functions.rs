@@ -628,6 +628,7 @@ mod tests {
     #[test]
     fn carried_functions_keep_their_neutral_signatures() {
         let _: unsafe fn(MPI_Comm, c_int) -> c_int = MPI_Abort;
+        let _: unsafe fn(c_int, c_int, *mut MPI_Datatype) -> c_int = MPI_Type_match_size;
         let _: unsafe fn(
             *const c_void,
             *mut c_void,

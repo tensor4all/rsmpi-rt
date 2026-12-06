@@ -113,6 +113,7 @@ thunk!(MPI_Type_get_extent_x(h datatype, v lb: *mut MPI_Count, v extent: *mut MP
 thunk!(MPI_Type_get_name(h type_, v type_name: *mut c_char, v resultlen: *mut c_int) -> c_int);
 thunk!(MPI_Type_get_true_extent(h datatype, v true_lb: *mut MPI_Aint, v true_extent: *mut MPI_Aint) -> c_int);
 thunk!(MPI_Type_get_true_extent_x(h datatype, v true_lb: *mut MPI_Count, v true_extent: *mut MPI_Count) -> c_int);
+thunk!(MPI_Type_match_size(v typeclass: c_int, v size: c_int, ho datatype) -> c_int);
 thunk!(MPI_Type_set_attr(h type_, v type_keyval: c_int, v attribute_val: *mut c_void) -> c_int);
 thunk!(MPI_Type_set_name(h type_, v type_name: *const c_char) -> c_int);
 thunk!(MPI_Type_size(h datatype, v size: *mut c_int) -> c_int);
