@@ -2204,8 +2204,11 @@ fn all_reduce_long_double(comm: &SimpleCommunicator) {
         }
     }
 
-    fn encode(n: i64) -> LongDouble {
-        LongDouble::new(n < 0, n.unsigned_abs())
+    /// `n` as an x87 value; `n` must be exact in 64 mantissa bits.
+    fn encode(n: i128) -> LongDouble {
+        let magnitude = n.unsigned_abs();
+        assert!(magnitude < 1 << 64, "{n} is not exact in an x87 mantissa");
+        LongDouble::new(n < 0, magnitude as u64)
     }
 
     /// `long double _Complex`: the real part, then the imaginary part.
@@ -2223,6 +2226,31 @@ fn all_reduce_long_double(comm: &SimpleCommunicator) {
 
     // The layout the bytes below assume, as the library reports it: the data size and the
     // extent (the slot of one element, with the padding).
+    let extent = |datatype: ffi::MPI_Datatype| {
+        let (mut lb, mut extent): (ffi::MPI_Aint, ffi::MPI_Aint) = (-1, -1);
+        check(
+            unsafe { ffi::MPI_Type_get_extent(datatype, &mut lb, &mut extent) },
+            "MPI_Type_get_extent",
+        );
+        assert_eq!(lb, 0, "lower bound");
+        extent as usize
+    };
+    // Which handle this is, and the layout the bytes below assume, both as the library reports
+    // them: the name (`MPI_Type_get_name`), the data size and the extent (the slot of one
+    // element, with the padding). A swapped accessor fails the name, and every other
+    // long-double-sized type also fails the size or the extent.
+    let name_of = |datatype: ffi::MPI_Datatype| {
+        let mut buffer = [0 as c_char; ffi::RSMPI_MAX_OBJECT_NAME];
+        let mut length: c_int = -1;
+        check(
+            unsafe { ffi::MPI_Type_get_name(datatype, buffer.as_mut_ptr(), &mut length) },
+            "MPI_Type_get_name",
+        );
+        unsafe { CStr::from_ptr(buffer.as_ptr()) }
+            .to_str()
+            .unwrap_or("<not UTF-8>")
+            .to_string()
+    };
     let extent = |datatype: ffi::MPI_Datatype| {
         let (mut lb, mut extent): (ffi::MPI_Aint, ffi::MPI_Aint) = (-1, -1);
         check(
@@ -2250,6 +2278,7 @@ fn all_reduce_long_double(comm: &SimpleCommunicator) {
         ("MPI_LONG_DOUBLE_INT", ffi::RSMPI_LONG_DOUBLE_INT(), 20, 32),
     ];
     for (name, datatype, size, expected_extent) in layouts {
+        assert_eq!(name_of(datatype), name, "{name}: MPI_Type_get_name");
         let mut got: c_int = -1;
         check(
             unsafe { ffi::MPI_Type_size(datatype, &mut got) },
@@ -2263,26 +2292,76 @@ fn all_reduce_long_double(comm: &SimpleCommunicator) {
     assert_eq!(size_of::<LongDoubleInt>(), 32);
 
     let rank = comm.rank();
-    let size = comm.size() as i64;
+    // Expectations are computed in `i128`, with checked arithmetic. The x87 mantissa has 64
+    // bits, so a sum is exact only below 2^64. The `SUM` inputs are `2^60 + rank`, whose sum is
+    // `ranks * 2^60 + ranks * (ranks - 1) / 2`: below 2^64 for up to 15 ranks, and 16 ranks
+    // already give 2^64 + 120. Above that bound the run says so and does not exercise this
+    // scenario (CI runs 2 and 4 ranks).
+    let ranks = comm.size() as i128;
+    const BASE: i128 = 1 << 60;
+    let rank_sum = ranks * (ranks - 1) / 2;
+    let total = BASE
+        .checked_mul(ranks)
+        .and_then(|t| t.checked_add(rank_sum));
+    if !total.is_some_and(|t| t < 1 << 64) {
+        if rank == 0 {
+            println!(
+                "rank 0: all_reduce_long_double: NOT EXERCISED: the sum of {ranks} ranks of 2^60 + rank \
+                 is not exact in a 64-bit x87 mantissa (the bound is 15 ranks)"
+            );
+        }
+        return;
+    }
     let sum = ffi::RSMPI_SUM();
 
-    // SUM. 2^60 + rank needs 61 mantissa bits, so a reduction that went through `f64` (53 bits)
-    // would lose the rank, and the sum of the ranks is not a power of two.
-    let base = 1i64 << 60;
+    // The 10 significant bytes of the sum of `inputs` if the 16 bytes were another 16-byte
+    // layout: a pair of `f64` (`MPI_C_DOUBLE_COMPLEX`), an `i128`, or an IEEE binary128 (whose
+    // sum is the `i128` sum here: the 6 padding bytes are zero, so every input is a subnormal).
+    // The values below are chosen so that none of them gives the x87 bytes at any rank count
+    // up to the bound; this asserts it, so that the SUM would fail under a swapped accessor of
+    // such a layout, not only under a swapped name.
+    let other_layouts = |inputs: &[LongDouble]| -> [[u8; 10]; 2] {
+        let (mut lo, mut hi, mut int) = (0f64, 0f64, 0u128);
+        for v in inputs {
+            lo += f64::from_le_bytes(v.0[..8].try_into().unwrap_or_default());
+            hi += f64::from_le_bytes(v.0[8..].try_into().unwrap_or_default());
+            int = int.wrapping_add(u128::from_le_bytes(v.0));
+        }
+        let mut pair = [0u8; 16];
+        pair[..8].copy_from_slice(&lo.to_le_bytes());
+        pair[8..].copy_from_slice(&hi.to_le_bytes());
+        let mut first = [0u8; 10];
+        first.copy_from_slice(&pair[..10]);
+        let mut second = [0u8; 10];
+        second.copy_from_slice(&int.to_le_bytes()[..10]);
+        [first, second]
+    };
+
+    // SUM: `2^60 + rank` needs 61 mantissa bits, so a reduction that went through `f64` (53
+    // bits) would lose the rank; the sum is not a power of two.
+    let all: Vec<LongDouble> = (0..ranks).map(|r| encode(BASE + r)).collect();
+    let expected = encode(BASE * ranks + rank_sum);
+    for other in other_layouts(&all) {
+        assert_ne!(
+            other,
+            expected.significant(),
+            "long double sum: the inputs do not tell x87 from another 16-byte layout"
+        );
+    }
     let got = raw_all_reduce(
         comm,
-        encode(base + rank as i64),
+        encode(BASE + rank as i128),
         ffi::RSMPI_LONG_DOUBLE(),
         sum,
     );
-    let expected = encode(base * size + size * (size - 1) / 2);
     assert_eq!(got.significant(), expected.significant(), "long double sum");
 
-    // Complex SUM, with a negative imaginary part: real 2^60 + rank, imaginary -(3 * rank + 1).
-    let mine = Complex(encode(base + rank as i64), encode(-(3 * rank as i64 + 1)));
+    // Complex SUM, with a negative imaginary part: real `2^60 + rank`, imaginary
+    // `-(3 * rank + 1)`.
+    let mine = Complex(encode(BASE + rank as i128), encode(-(3 * rank as i128 + 1)));
     let expected = Complex(
-        encode(base * size + size * (size - 1) / 2),
-        encode(-(3 * size * (size - 1) / 2 + size)),
+        encode(BASE * ranks + rank_sum),
+        encode(-(3 * rank_sum + ranks)),
     );
     for (name, datatype) in [
         ("c long double complex", ffi::RSMPI_C_LONG_DOUBLE_COMPLEX()),
@@ -2304,12 +2383,13 @@ fn all_reduce_long_double(comm: &SimpleCommunicator) {
         );
     }
 
-    // MAXLOC and MINLOC. The values are multiples of 2^40, beyond what an `f64` mantissa keeps
-    // together with the unit offset, plus a negative set. Ties give the smaller index.
+    // MAXLOC and MINLOC. The values `(k << 40) + 1` are exact in every format; they are for
+    // ties (the smaller index must win), signs and ordering, not for precision.
     // Set 0: 3, 9, 9, 1 (tie for the maximum at 4 ranks; 3, 9 at 2 ranks).
     // Set 1: 2, 5, 2, 5 (ties for both extremes at 4 ranks; 2, 5 at 2 ranks).
-    // Set 2: -3, -9, -9, -1, negative values (maximum -1 / -3, minimum -9, tie at ranks 1, 2).
-    let table: [[i64; 4]; 3] = [[3, 9, 9, 1], [2, 5, 2, 5], [-3, -9, -9, -1]];
+    // Set 2: -3, -9, -9, -1 (negative values: the sign sits at bit 79 of the 80-bit value, so
+    // an integer reading of the bytes would order them the other way; a tie at ranks 1 and 2).
+    let table: [[i128; 4]; 3] = [[3, 9, 9, 1], [2, 5, 2, 5], [-3, -9, -9, -1]];
     for (set, row) in table.iter().enumerate() {
         let n = comm.size() as usize;
         let value = |r: usize| (row[r % 4] << 40) + 1;
