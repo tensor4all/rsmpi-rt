@@ -29,23 +29,30 @@ library: ...` lines, it accepts that with a notice in the log (#10).
 The MPICH predefined-datatype table of `mpi-native-sys` is one `configure`'s values; the support
 floor is now stated as an assumption in the `consts` module docs, together with the lanes that do
 not exercise the constants (standard ABI, Intel MPI; Open MPI 4.x and the long-double reductions
-are covered by the `ubuntu-24.04` lane and the `all_reduce_long_double` scenario below) (#17). There is no load-time check: on a differently configured MPICH an accessor can
-return a handle the library does not have, and the error comes from the MPI call that uses it.
+are covered by the `ubuntu-24.04` lane and the `all_reduce_long_double` scenario below) (#17).
+There is no load-time check: on a differently configured MPICH an accessor can return a handle
+the library does not have, and the error comes from the MPI call that uses it.
 `Consts::datatype_sizes()` lists the expected size of each carried datatype.
 
-Test harness only, no library change (#17): the `Native backend` workflow now runs on two images,
-`ubuntu-latest` (Ubuntu 26.04: MPICH 4.3.2, Open MPI 5.0.10) and `ubuntu-24.04` (MPICH 4.2.0,
-Open MPI 4.1.6), each with MPICH and Open MPI. The 24.04 MPICH leg is launched by Open MPI's
-`mpirun` (`ci/mpiexec-via-openmpi.sh`), because that image's `libmpich12` is built against PMIx
-while its own `mpiexec` only speaks PMI-1/2 and starts every process as a singleton.
-`ci/run-native-scenarios.sh` now fails unless every `MPI library: ..., N ranks` record reports
-exactly the `-n` it launched. The new `all_reduce_long_double` scenario runs `SUM` on
-`MPI_LONG_DOUBLE`, `MPI_C_LONG_DOUBLE_COMPLEX` and `MPI_CXX_LONG_DOUBLE_COMPLEX` and
-`MAXLOC`/`MINLOC` on `MPI_LONG_DOUBLE_INT` with hand-encoded x87 bytes (x86-64 only; another
-target prints `NOT EXERCISED`), so the long-double types are no longer checked for name and size
-only; the "lanes that do not exercise the constants" doc text in `consts.rs` now says that Open MPI 4.x runs and the
-long-double reductions on x86-64. The `immediate_probe` scenario no longer has every rank do a blocking `MPI_Send` before any
-receive is waiting (unsafe under the standard); it is a ring now, with the same assertions.
+Test harness only, no library change (#17): the `Native backend` workflow runs on two pinned
+images, `ubuntu-24.04` and `ubuntu-26.04`, each with MPICH and Open MPI; the workflow comment is
+the one description of the lanes and versions, and a step fails when apt delivers a version
+outside the documented range of a leg. The 24.04 MPICH leg is launched by Open MPI's `mpirun`
+(`ci/mpiexec-via-openmpi.sh`): that image's `libmpich12` is built against PMIx, while its own
+`mpiexec` only speaks PMI-1/2 and starts every process as a singleton.
+`ci/run-native-scenarios.sh` now fails closed: with `RSMPI_NATIVE_EXPECT_FAMILY` set, every
+collectives and abort run must print its `MPI library: <path> (<family>), N ranks` record,
+naming that family and exactly the `-n` it launched; the one skip is decided once, from the
+main run (no family, the dedicated skip marker). A record missing by design is accepted only in
+the pre-MPI_Init stage (rank 0 dies before it) and, with no other launcher text, in the
+standalone `MPI_Abort` run (lost output).
+The new `all_reduce_long_double` scenario runs `SUM` on `MPI_LONG_DOUBLE`,
+`MPI_C_LONG_DOUBLE_COMPLEX` and `MPI_CXX_LONG_DOUBLE_COMPLEX` and `MAXLOC`/`MINLOC` on
+`MPI_LONG_DOUBLE_INT` with hand-encoded x87 bytes (Linux/x86-64 only; another target prints
+`NOT EXERCISED`, and so does a run above 15 ranks, where the sum is no longer exact), after
+asserting each handle's name, size and extent. The `immediate_probe` scenario no longer has every
+rank do a blocking `MPI_Send` before any receive is waiting (unsafe under the standard); it is a
+ring now, with the same assertions.
 
 `thunk!` in `mpi-native-sys` has two new argument kinds for single-handle out-pointers: `ho` (only
 written) and `hio` (passed in and written back). On MPICH the handle goes through a `c_int` slot

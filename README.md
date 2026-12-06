@@ -84,7 +84,7 @@ Fortran datatypes (including the `MPI_MAXLOC`/`MPI_MINLOC` pair types) and the r
 `RSMPI_NO_OP` (one-sided accumulate) and `RSMPI_OP_NULL` stay stubs. The Fortran datatypes are
 returned as the family defines them and are checked against an MPI library built with Fortran
 support. Reductions on the `long double` types (`SUM` on the real and the two complex types,
-`MAXLOC`/`MINLOC` on `MPI_LONG_DOUBLE_INT`) are exercised on x86-64, with the x87 bytes encoded by
+`MAXLOC`/`MINLOC` on `MPI_LONG_DOUBLE_INT`) are exercised on Linux/x86-64, with the x87 bytes encoded by
 hand. The other carried datatypes are checked for name and size, and some of them also by a
 reduction.
 MPICH encodes the size of several datatypes in its handle, and `configure` decides that size
@@ -103,9 +103,8 @@ pass through untranslated, so take them from the `RSMPI_*` accessors; several (`
 `MPI_LOCK_*`, `MPI_SEEK_*`, `MPI_COMBINER_*` other than `MPI_COMBINER_NAMED`, `MPI_ROOT`, ...) are still stubs;
 the error classes (`MPI_ERR_*`), the attribute keys and the type classes are carried. Every other name in `ffi` is a stub that panics with an `UnsupportedMpiCall` payload and
 increments `mpi_native_sys::stub_hits()`. `ci/run-native-scenarios.sh` runs the scenarios under
-`mpiexec` on whatever MPI library is installed (CI: MPICH and Open MPI on `ubuntu-latest` and
-`ubuntu-24.04`, i.e. MPICH 4.2 and 4.3 and Open MPI 4.1 and 5.0; the 24.04 MPICH leg is launched
-through `ci/mpiexec-via-openmpi.sh`), checks that the library exports every carried
+`mpiexec` on whatever MPI library is installed (the lanes and versions CI runs are described in
+`.github/workflows/native.yml`), checks that the library exports every carried
 symbol, and runs `tests/native_abort.rs` (the `MPI_Abort` refusal under a host, the real abort
 standalone).
 
