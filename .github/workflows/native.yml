@@ -31,7 +31,19 @@ jobs:
       # The ubuntu-24.04 MPICH leg is launched by Open MPI's mpirun (ci/mpiexec-via-openmpi.sh):
       # that image's libmpich12 4.2.0 is built against PMIx, while its own hydra mpiexec only
       # speaks PMI-1/2, so every process would come up as a singleton. The other legs keep
-      # their own mpiexec. The family each leg must load is RSMPI_NATIVE_EXPECT_FAMILY, and
+      # their own mpiexec.
+      #
+      # UCX_TLS=self,sm,tcp on that same leg (`ucx_tls`): its UCX failed to start in run
+      # 47640548775 of the author's fork (and once more in a throwaway run):
+      # `ibv_create_srq() failed: Operation not supported`, then `init_worker ... Input/output
+      # error` in MPI_Init_thread, before any scenario. The error comes from UCX's rc
+      # (InfiniBand) interface, which this setting does not create; everything here runs on one
+      # machine, so shared memory and tcp suffice and nothing that is tested changes. This is
+      # reasoned, not shown: the failure could not be reproduced on purpose (75 launches in run
+      # 47640796975 passed, with and without the setting), so the setting is not proven to fix
+      # it.
+      #
+      # The family each leg must load is RSMPI_NATIVE_EXPECT_FAMILY, and
       # ci/run-native-scenarios.sh fails unless the run reports it, with the right rank count.
       matrix:
         include:
@@ -43,6 +55,7 @@ jobs:
             version_prefix: "4.2."
             launcher_package: openmpi-bin
             mpiexec: ci/mpiexec-via-openmpi.sh
+            ucx_tls: self,sm,tcp
           - {image: ubuntu-24.04, mpi_package: libopenmpi-dev, family: openmpi-abi, version_prefix: "4.1."}
     steps:
       - uses: actions/checkout@v4
@@ -68,4 +81,8 @@ jobs:
           RSMPI_NATIVE_EXPECT_FAMILY: ${{ matrix.family }}
           # Empty on the legs that use their own mpiexec.
           MPIEXEC: ${{ matrix.mpiexec }}
-        run: ci/run-native-scenarios.sh
+          # Only the ubuntu-24.04 MPICH leg sets it (see the comment above the matrix).
+          UCX_TLS_OF_THE_LEG: ${{ matrix.ucx_tls }}
+        run: |
+          if [ -n "${UCX_TLS_OF_THE_LEG}" ]; then export UCX_TLS="${UCX_TLS_OF_THE_LEG}"; fi
+          ci/run-native-scenarios.sh
