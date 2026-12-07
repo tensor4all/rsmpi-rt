@@ -4,9 +4,12 @@
 # counts, a line-initial `RETRACTED: <sha>` voids the verdicts at that head written before it, and an
 # `xreview:retracted` label is a veto. `xreview:requested` is never removed by this job.
 # A push makes the check red again until the new head is approved.
+# Uses pull_request_target (not pull_request) so fork PRs retain the write
+# permissions needed to update labels and check runs; checkout is pinned to
+# the default branch so untrusted PR code is never executed.
 name: xreview labels
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review]
   pull_request_review:
     types: [submitted, dismissed]
@@ -22,6 +25,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - uses: actions/github-script@v7
         with:
           script: |
