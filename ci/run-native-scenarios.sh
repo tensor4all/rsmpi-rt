@@ -46,6 +46,12 @@ find_binary() {
   printf '%s' "${found}"
 }
 
+TIMEOUT=$(command -v timeout || command -v gtimeout || true)
+if [ -z "${TIMEOUT}" ]; then
+  echo "neither timeout nor gtimeout found" >&2
+  exit 1
+fi
+
 binary=$(find_binary native_collectives)
 echo "scenario binary: ${binary}"
 echo "launcher: ${MPIEXEC}; MPI_NATIVE_LIB=${MPI_NATIVE_LIB:-<unset>}; RSMPI_NATIVE_EXPECT_FAMILY=${RSMPI_NATIVE_EXPECT_FAMILY:-<unset>}"
@@ -54,11 +60,15 @@ log=$(mktemp)
 trap 'rm -f "${log}"' EXIT
 for n in 2 4; do
   echo "--- ${MPIEXEC} -n ${n}"
-  if ! "${MPIEXEC}" -n "${n}" "${binary}" >"${log}" 2>&1; then
-    cat "${log}"
-    exit 1
-  fi
+  rc=0
+  "${TIMEOUT}" 120 "${MPIEXEC}" -n "${n}" "${binary}" >"${log}" 2>&1 || rc=$?
   cat "${log}"
+  if [ "${rc}" -ne 0 ]; then
+    if [ "${rc}" -eq 124 ]; then
+      echo "native_collectives (-n ${n}) timed out after 120s" >&2
+    fi
+    exit "${rc}"
+  fi
 done
 echo "native scenarios passed on 2 and 4 ranks"
 
@@ -67,11 +77,6 @@ ci/check-native-symbols.sh "${log}"
 
 # `MPI_Abort` scenarios (tests/native_abort.rs), each run under a timeout so an abort that
 # fails to stop the ranks fails the job instead of hanging it.
-TIMEOUT=$(command -v timeout || command -v gtimeout || true)
-if [ -z "${TIMEOUT}" ]; then
-  echo "neither timeout nor gtimeout found" >&2
-  exit 1
-fi
 abort_binary=$(find_binary native_abort)
 fail() {
   echo "native_abort: $1" >&2

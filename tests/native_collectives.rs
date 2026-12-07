@@ -25,15 +25,24 @@
 //! A scenario that panics on one rank (a failed assertion or a stub) may leave its peers
 //! waiting in a collective that rank will never enter. The rank therefore reports the failure
 //! and exits nonzero at once, without `MPI_Finalize`, and the launcher tears the job down. The
-//! run stops at the first failing scenario; it never hangs.
+//! run stops at the first failing scenario. In addition, a watchdog thread bounds each phase
+//! (`init`, each scenario, `finalize`) to 120 s by default so a hang — such as a stalled
+//! launcher or disagreeing ranks — cannot spin indefinitely: when the deadline expires it
+//! prints `watchdog: scenario <name> exceeded <n>s` to stderr and exits with code 124. Set
+//! `RSMPI_NATIVE_WATCHDOG_SECS` to override the per-scenario deadline in seconds, or `0` to
+//! disable it.
 
 use std::{
     collections::HashSet,
     ffi::CStr,
+    io::Write,
     mem::{size_of, ManuallyDrop},
     os::raw::{c_char, c_int, c_long, c_short, c_uint, c_void},
     panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
     ptr,
+    sync::{Arc, Condvar, Mutex},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 use mpi::{
@@ -51,6 +60,9 @@ type Scenario = fn(&SimpleCommunicator);
 /// The one line a standalone run without any MPI library prints to report a skip.
 /// `ci/check-native-symbols.sh` accepts a skip only on an exact match of this line.
 const SKIP_MARKER: &str = "NATIVE-SCENARIOS-SKIPPED: no MPI library found";
+
+const WATCHDOG_ENV: &str = "RSMPI_NATIVE_WATCHDOG_SECS";
+const DEFAULT_WATCHDOG_SECS: u64 = 120;
 
 const SCENARIOS: &[(&str, Scenario)] = &[
     ("all_reduce_i32", all_reduce_i32),
@@ -81,6 +93,7 @@ const SCENARIOS: &[(&str, Scenario)] = &[
 ];
 
 fn main() {
+    let mut watchdog = Watchdog::start(watchdog_timeout_secs());
     let expected_family = std::env::var("RSMPI_NATIVE_EXPECT_FAMILY")
         .ok()
         .filter(|f| !f.is_empty());
@@ -145,6 +158,7 @@ fn main() {
         if !selected.iter().any(|s| s == name) {
             continue;
         }
+        watchdog.enter(name);
         comm.barrier();
         let outcome = match catch_unwind(AssertUnwindSafe(|| scenario(&comm))) {
             Ok(()) => "ok".to_string(),
@@ -162,11 +176,13 @@ fn main() {
             // enter (or are blocked in), so this rank cannot rejoin them: any later barrier
             // or collective would deadlock the job. Report and leave without `MPI_Finalize`;
             // the launcher then terminates the other ranks and exits nonzero.
+            watchdog.disarm();
             eprintln!("rank {rank}: scenario {name} did not complete; terminating the run");
             std::process::exit(1);
         }
     }
     let _ = std::panic::take_hook();
+    watchdog.enter("finalize");
     comm.barrier();
 
     let stub_hits = ffi::stub_hits();
@@ -175,10 +191,131 @@ fn main() {
         check(ffi::MPI_Finalize(), "MPI_Finalize");
     }
     if stub_hits != 0 {
+        watchdog.disarm();
         eprintln!("rank {rank}: stub hits {stub_hits}");
         std::process::exit(1);
     }
     println!("rank {rank}: all scenarios passed, zero stub hits");
+}
+
+struct Watchdog {
+    inner: Option<WatchdogInner>,
+}
+
+struct WatchdogInner {
+    shared: Arc<WatchdogShared>,
+    timeout: Duration,
+    handle: Option<JoinHandle<()>>,
+}
+
+struct WatchdogShared {
+    state: Mutex<WatchdogState>,
+    cvar: Condvar,
+}
+
+struct WatchdogState {
+    scenario: &'static str,
+    deadline: Instant,
+    done: bool,
+}
+
+impl Watchdog {
+    fn start(timeout_secs: Option<u64>) -> Self {
+        let Some(secs) = timeout_secs else {
+            return Self { inner: None };
+        };
+        let timeout = Duration::from_secs(secs);
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .unwrap_or_else(|| panic!("{WATCHDOG_ENV}={secs} overflows Instant"));
+        let shared = Arc::new(WatchdogShared {
+            state: Mutex::new(WatchdogState {
+                scenario: "init",
+                deadline,
+                done: false,
+            }),
+            cvar: Condvar::new(),
+        });
+        let thread_shared = Arc::clone(&shared);
+        let handle = thread::Builder::new()
+            .name("native-watchdog".into())
+            .spawn(move || {
+                let mut state = thread_shared
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if state.done {
+                        return;
+                    }
+                    let now = Instant::now();
+                    if now >= state.deadline {
+                        let scenario = state.scenario;
+                        drop(state);
+                        eprintln!("watchdog: scenario {scenario} exceeded {secs}s");
+                        let _ = std::io::stderr().flush();
+                        std::process::exit(124);
+                    }
+                    let remaining = state.deadline - now;
+                    let (guard, _) = thread_shared
+                        .cvar
+                        .wait_timeout(state, remaining)
+                        .unwrap_or_else(|e| e.into_inner());
+                    state = guard;
+                }
+            })
+            .expect("failed to spawn watchdog thread");
+        Self {
+            inner: Some(WatchdogInner {
+                shared,
+                timeout,
+                handle: Some(handle),
+            }),
+        }
+    }
+
+    fn enter(&self, scenario: &'static str) {
+        if let Some(inner) = &self.inner {
+            let mut state = inner.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.scenario = scenario;
+            if let Some(deadline) = Instant::now().checked_add(inner.timeout) {
+                state.deadline = deadline;
+            }
+            inner.shared.cvar.notify_one();
+        }
+    }
+
+    fn disarm(&mut self) {
+        if let Some(mut inner) = self.inner.take() {
+            {
+                let mut state = inner.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.done = true;
+                inner.shared.cvar.notify_one();
+            }
+            if let Some(handle) = inner.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        self.disarm();
+    }
+}
+
+fn watchdog_timeout_secs() -> Option<u64> {
+    let secs = match std::env::var(WATCHDOG_ENV) {
+        Ok(raw) if !raw.trim().is_empty() => raw.trim().parse::<u64>().unwrap_or_else(|_| {
+            panic!("{WATCHDOG_ENV} must be a non-negative integer (seconds), got {raw:?}")
+        }),
+        Ok(_) | Err(std::env::VarError::NotPresent) => DEFAULT_WATCHDOG_SECS,
+        Err(std::env::VarError::NotUnicode(raw)) => {
+            panic!("{WATCHDOG_ENV} is not valid UTF-8: {raw:?}")
+        }
+    };
+    (secs != 0).then_some(secs)
 }
 
 fn selected_scenarios() -> Vec<String> {
