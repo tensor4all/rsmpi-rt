@@ -94,3 +94,104 @@ test("formal reviews count only at the current head; DISMISSED ones not at all",
   const changes = rv("CHANGES_REQUESTED", HEAD, "2026-12-06T10:30:00Z", 2);
   assert.strictEqual(evaluate({ head: HEAD, reviews: [approve, changes] }).approved, false);
 });
+
+test("fenced VERDICT: APPROVE with no real verdict stays unapproved", () => {
+  const short = HEAD.slice(0, 8);
+  const cases = [
+    ["bare backtick fence", `\`\`\`\nVERDICT: APPROVE ${short}\n\`\`\``],
+    ["language-tagged backtick fence", `\`\`\`markdown\nVERDICT: APPROVE ${short}\n\`\`\``],
+    ["mermaid-tagged fence", `\`\`\`mermaid\nVERDICT: APPROVE ${short}\n\`\`\``],
+    ["inline triple-backtick fence", `\`\`\`VERDICT: APPROVE ${short}\`\`\``],
+    ["tilde fence", `~~~\nVERDICT: APPROVE ${short}\n~~~`],
+    ["language-tagged tilde fence", `~~~text\nVERDICT: APPROVE ${short}\n~~~`],
+    ["indented fence and indented line", `  \`\`\`text\n  VERDICT: APPROVE ${short}\n  \`\`\``],
+    ["list-item fenced block", `- \`\`\`\n  VERDICT: APPROVE ${short}\n  \`\`\``],
+    ["nested 4-backtick fence", `\`\`\`\`markdown\n\`\`\`\nVERDICT: APPROVE ${short}\n\`\`\`\n\`\`\`\``],
+    ["unclosed fence", `\`\`\`\nVERDICT: APPROVE ${short}`],
+    ["CRLF inside fence", `\`\`\`text\r\nVERDICT: APPROVE ${short}\r\n\`\`\``],
+  ];
+  for (const [label, body] of cases) {
+    const r = evaluate({ head: HEAD, comments: [comment(body, "2026-12-06T10:00:00Z")] });
+    assert.strictEqual(r.approved, false, `${label}: should not approve`);
+    assert.strictEqual(r.kind, null, `${label}: should produce no verdict`);
+  }
+});
+
+test("fenced verdict followed by a real APPROVE below it approves", () => {
+  const short = HEAD.slice(0, 8);
+  const cases = [
+    ["bare fence + real APPROVE", `\`\`\`\nVERDICT: REJECT ${short}\n\`\`\`\n\nVERDICT: APPROVE ${short}`],
+    ["language-tagged fence + real APPROVE", `\`\`\`text\nVERDICT: REJECT ${short}\n\`\`\`\n\nVERDICT: APPROVE ${short}`],
+    ["inline fence + real APPROVE", `\`\`\`VERDICT: REJECT ${short}\`\`\`\n\nVERDICT: APPROVE ${short}`],
+    ["tilde fence + real APPROVE", `~~~text\nVERDICT: REJECT ${short}\n~~~\nVERDICT: APPROVE ${short}`],
+    ["indented fence + real APPROVE", `  \`\`\`markdown\n  VERDICT: REJECT ${short}\n  \`\`\`\nVERDICT: APPROVE ${short}`],
+  ];
+  for (const [label, body] of cases) {
+    const r = evaluate({ head: HEAD, comments: [comment(body, "2026-12-06T10:00:00Z")] });
+    assert.strictEqual(r.approved, true, `${label}: should approve`);
+    assert.strictEqual(r.kind, "APPROVE", `${label}: kind should be APPROVE`);
+  }
+});
+
+test("multiple verdicts in one comment: last head-matching line wins", () => {
+  const short = HEAD.slice(0, 8);
+  const oldShort = OLD.slice(0, 8);
+
+  const approveThenReject = comment(`VERDICT: APPROVE ${short}\nVERDICT: REJECT ${short}`, "2026-12-06T10:00:00Z");
+  const r1 = evaluate({ head: HEAD, comments: [approveThenReject] });
+  assert.strictEqual(r1.approved, false);
+  assert.strictEqual(r1.kind, "REJECT");
+
+  const rejectThenApprove = comment(`VERDICT: REJECT ${short}\nVERDICT: APPROVE ${short}`, "2026-12-06T10:00:00Z");
+  const r2 = evaluate({ head: HEAD, comments: [rejectThenApprove] });
+  assert.strictEqual(r2.approved, true);
+  assert.strictEqual(r2.kind, "APPROVE");
+
+  // Earlier verdict at another head does not shadow a later head-matching verdict in the same comment.
+  const oldThenHead = comment(`VERDICT: REJECT ${oldShort}\nVERDICT: APPROVE ${short}`, "2026-12-06T10:00:00Z");
+  const r3 = evaluate({ head: HEAD, comments: [oldThenHead] });
+  assert.strictEqual(r3.approved, true);
+  assert.strictEqual(r3.kind, "APPROVE");
+
+  // Later verdict at another head is ignored and does not displace an earlier head-matching verdict.
+  const headThenOld = comment(`VERDICT: APPROVE ${short}\nVERDICT: REJECT ${oldShort}`, "2026-12-06T10:00:00Z");
+  const r4 = evaluate({ head: HEAD, comments: [headThenOld] });
+  assert.strictEqual(r4.approved, true);
+  assert.strictEqual(r4.kind, "APPROVE");
+});
+
+test("fenced RETRACTED does not retract; real RETRACTED after an inline fence does", () => {
+  const short = HEAD.slice(0, 8);
+  const ok = comment(`VERDICT: APPROVE ${short}`, "2026-12-06T10:00:00Z");
+  const fencedCases = [
+    ["bare backtick fence", `\`\`\`\nRETRACTED: ${short}\n\`\`\``],
+    ["language-tagged fence", `\`\`\`text\nRETRACTED: ${short}\n\`\`\``],
+    ["inline triple-backtick fence", `\`\`\`RETRACTED: ${short}\`\`\``],
+    ["tilde fence", `~~~text\nRETRACTED: ${short}\n~~~`],
+    ["indented fence", `  \`\`\`\n  RETRACTED: ${short}\n  \`\`\``],
+  ];
+  for (const [label, body] of fencedCases) {
+    const r = evaluate({ head: HEAD, comments: [ok, comment(body, "2026-12-06T10:05:00Z")] });
+    assert.strictEqual(r.approved, true, `${label}: fenced RETRACTED should not retract`);
+    assert.strictEqual(r.retracted, false, `${label}: retracted flag should stay false`);
+    assert.strictEqual(r.kind, "APPROVE", `${label}: APPROVE should remain active`);
+  }
+
+  const inlineThenReal = comment(`\`\`\`RETRACTED: ${short}\`\`\`\nRETRACTED: ${short}`, "2026-12-06T10:05:00Z");
+  const r = evaluate({ head: HEAD, comments: [ok, inlineThenReal] });
+  assert.strictEqual(r.approved, false);
+  assert.strictEqual(r.retracted, true);
+});
+
+test("COMMENTED review body also strips fences and uses the last verdict line", () => {
+  const short = HEAD.slice(0, 8);
+  const rv = (body, at, id) => ({ id, state: "COMMENTED", commit_id: HEAD, submitted_at: at, body, user: { login: "r", type: "User" } });
+
+  const fencedOnly = rv(`\`\`\`text\nVERDICT: APPROVE ${short}\n\`\`\``, "2026-12-06T10:00:00Z", 1);
+  assert.strictEqual(evaluate({ head: HEAD, reviews: [fencedOnly] }).approved, false);
+
+  const twoLines = rv(`VERDICT: APPROVE ${short}\nVERDICT: REJECT ${short}`, "2026-12-06T10:00:00Z", 2);
+  const r = evaluate({ head: HEAD, reviews: [twoLines] });
+  assert.strictEqual(r.approved, false);
+  assert.strictEqual(r.kind, "REJECT");
+});
