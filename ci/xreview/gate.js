@@ -14,11 +14,11 @@
 "use strict";
 
 const VERDICT_RE =
-  /^[ \t]*(?:\*\*|__)?VERDICT(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?(APPROVE|REJECT|CHANGES_REQUESTED|REQUEST_CHANGES)\b[^\n]*/gim;
-const RETRACTED_RE = /^[ \t]*(?:\*\*|__)?RETRACTED(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?[ \t]*([^\n]*)/gim;
+  /^ {0,3}(?:\*\*|__)?VERDICT(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?(APPROVE|REJECT|CHANGES_REQUESTED|REQUEST_CHANGES)\b[^\n]*/gim;
+const RETRACTED_RE = /^ {0,3}(?:\*\*|__)?RETRACTED(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?[ \t]*([^\n]*)/gim;
 const HEX_RE = /\b[0-9a-f]{7,40}\b/gi;
-const FENCE_OPEN_RE = /^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})(.*)$/;
-const FENCE_CLOSE_RE = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
+const FENCE_OPEN_RE = /^ {0,3}(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 
 const namesHead = (text, head) =>
   (String(text || "").match(HEX_RE) || []).some((s) => head.toLowerCase().startsWith(s.toLowerCase()));

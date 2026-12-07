@@ -195,3 +195,25 @@ test("COMMENTED review body also strips fences and uses the last verdict line", 
   assert.strictEqual(r.approved, false);
   assert.strictEqual(r.kind, "REJECT");
 });
+
+test("CommonMark indentation: a 4+-space line inside a fence cannot close it; 4-space-indented code is not a verdict", () => {
+  const short = HEAD.slice(0, 8);
+  const cases = [
+    ["nested fence indented 5 spaces does not close the outer fence", `\`\`\`\n     \`\`\`\nVERDICT: APPROVE ${short}\n\`\`\``],
+    ["nested tilde fence indented 4 spaces does not close the outer fence", `~~~\n    ~~~\nVERDICT: APPROVE ${short}\n~~~`],
+    ["4-space-indented fence containing an indented verdict", `    \`\`\`\n    VERDICT: APPROVE ${short}\n    \`\`\``],
+    ["indented code block verdict", `text\n\n    VERDICT: APPROVE ${short}`],
+  ];
+  for (const [label, body] of cases) {
+    const r = evaluate({ head: HEAD, comments: [comment(body, "2026-12-06T10:00:00Z")] });
+    assert.strictEqual(r.approved, false, `${label}: should not approve`);
+    assert.strictEqual(r.kind, null, `${label}: should produce no verdict`);
+  }
+  // 4-space-indented RETRACTED inside a fence closed by a 5-space nested fence must not retract.
+  const ap = comment(`VERDICT: APPROVE ${short}`, "2026-12-06T10:00:00Z");
+  const fakeRetract = comment(`\`\`\`\n     \`\`\`\nRETRACTED: ${short}\n\`\`\``, "2026-12-06T11:00:00Z");
+  assert.strictEqual(evaluate({ head: HEAD, comments: [ap, fakeRetract] }).approved, true);
+  // up to 3 spaces of indentation is still a verdict / fence.
+  const r3 = evaluate({ head: HEAD, comments: [comment(`   VERDICT: APPROVE ${short}`, "2026-12-06T10:00:00Z")] });
+  assert.strictEqual(r3.approved, true);
+});
