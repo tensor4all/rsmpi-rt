@@ -31,6 +31,21 @@
 //! prints `watchdog: scenario <name> exceeded <n>s` to stderr and exits with code 124. Set
 //! `RSMPI_NATIVE_WATCHDOG_SECS` to override the per-scenario deadline in seconds, or `0` to
 //! disable it.
+//!
+//! A failure **before** `MPI_Init_thread` (a loader error, a `RSMPI_NATIVE_EXPECT_FAMILY`
+//! mismatch, an unknown scenario name, an invalid control variable, or `MPI_Init_thread`
+//! failing on one rank only) is a distinct failure mode: surviving peers can enter
+//! `MPI_Init_thread` or block at the pre-scenario barrier waiting for a rank that never
+//! joined. Every pre-`MPI_Init` failure path in `main` therefore prints an error to stderr
+//! and calls `process::exit(1)` instead of panicking. Launchers differ in how they handle a
+//! rank that exits before registering with PMI (Open MPI tears the job down immediately;
+//! MPICH / Intel MPI Hydra can leave surviving peers waiting), and a peer that has already
+//! reached the barrier is not rescued by an early exit on another rank. The launcher-side
+//! timeout (`timeout 120` in `ci/run-native-scenarios.sh`) together with the watchdog above —
+//! not the test's own exit path — is therefore what bounds this hang. Set
+//! `RSMPI_NATIVE_PREINIT_FAIL=rank<N>` to reproduce it on demand: rank `N` (identified from
+//! launcher rank environment variables before `MPI_Init_thread`) exits 1 before
+//! `MPI_Init_thread` while the remaining ranks proceed normally.
 
 use std::{
     collections::HashSet,
@@ -63,6 +78,14 @@ const SKIP_MARKER: &str = "NATIVE-SCENARIOS-SKIPPED: no MPI library found";
 
 const WATCHDOG_ENV: &str = "RSMPI_NATIVE_WATCHDOG_SECS";
 const DEFAULT_WATCHDOG_SECS: u64 = 120;
+const PREINIT_FAIL_ENV: &str = "RSMPI_NATIVE_PREINIT_FAIL";
+const LAUNCHER_RANK_ENVS: &[&str] = &[
+    "PMI_RANK",
+    "OMPI_COMM_WORLD_RANK",
+    "PMIX_RANK",
+    "SLURM_PROCID",
+    "MV2_COMM_WORLD_RANK",
+];
 
 const SCENARIOS: &[(&str, Scenario)] = &[
     ("all_reduce_i32", all_reduce_i32),
@@ -93,52 +116,110 @@ const SCENARIOS: &[(&str, Scenario)] = &[
 ];
 
 fn main() {
-    let mut watchdog = Watchdog::start(watchdog_timeout_secs());
-    let expected_family = std::env::var("RSMPI_NATIVE_EXPECT_FAMILY")
-        .ok()
-        .filter(|f| !f.is_empty());
+    let timeout_secs = match watchdog_timeout_secs() {
+        Ok(secs) => secs,
+        Err(msg) => exit_pre_init(None, msg),
+    };
+    let mut watchdog = match Watchdog::start(timeout_secs) {
+        Ok(watchdog) => watchdog,
+        Err(msg) => exit_pre_init(None, msg),
+    };
+    let expected_family = match std::env::var("RSMPI_NATIVE_EXPECT_FAMILY") {
+        Ok(f) if !f.is_empty() => Some(f),
+        Ok(_) | Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(raw)) => exit_pre_init(
+            Some(&mut watchdog),
+            format_args!("RSMPI_NATIVE_EXPECT_FAMILY is not valid UTF-8: {raw:?}"),
+        ),
+    };
     // Skip only when no MPI library can be found at all and no family is expected; every
     // other loader error is a real failure.
-    let library = match ffi::loader::standalone() {
-        Ok(library) => library,
-        Err(error) if error.is_not_found() && expected_family.is_none() => {
+    let library = match catch_unwind(ffi::loader::standalone) {
+        Ok(Ok(library)) => library,
+        Ok(Err(error)) if error.is_not_found() && expected_family.is_none() => {
             println!("no MPI library found ({error})");
             println!("{SKIP_MARKER}");
             return;
         }
-        Err(error) => panic!("{error}"),
+        Ok(Err(error)) => exit_pre_init(Some(&mut watchdog), error),
+        Err(payload) => exit_pre_init(
+            Some(&mut watchdog),
+            format_args!("MPI loader panicked: {}", panic_message(&payload)),
+        ),
     };
     if let Some(expected) = &expected_family {
-        assert_eq!(
-            library.family.name(),
-            expected,
-            "the loader resolved {} ({}), not the expected family",
-            library.path,
-            library.family.name()
-        );
+        if library.family.name() != expected {
+            exit_pre_init(
+                Some(&mut watchdog),
+                format_args!(
+                    "the loader resolved {} ({}), not the expected family {expected}",
+                    library.path,
+                    library.family.name()
+                ),
+            );
+        }
     }
 
-    let selected = selected_scenarios();
+    let selected = match selected_scenarios() {
+        Ok(selected) => selected,
+        Err(msg) => exit_pre_init(Some(&mut watchdog), msg),
+    };
+
+    match preinit_fail_rank() {
+        Ok(Some(target_rank)) => match launcher_rank() {
+            Ok(Some(rank)) if rank == target_rank => exit_pre_init(
+                Some(&mut watchdog),
+                format_args!(
+                    "rank {rank}: {PREINIT_FAIL_ENV}=rank{target_rank}: exiting before MPI_Init"
+                ),
+            ),
+            Ok(Some(_)) => {}
+            Ok(None) => exit_pre_init(
+                Some(&mut watchdog),
+                format_args!(
+                    "{PREINIT_FAIL_ENV}=rank{target_rank} set, but no launcher rank \
+                     environment variable ({}) is present",
+                    LAUNCHER_RANK_ENVS.join(", ")
+                ),
+            ),
+            Err(msg) => exit_pre_init(Some(&mut watchdog), msg),
+        },
+        Ok(None) => {}
+        Err(msg) => exit_pre_init(Some(&mut watchdog), msg),
+    }
 
     // The host's part: initialize MPI and hand over a duplicate of MPI_COMM_WORLD.
     let mut raw: ffi::MPI_Comm = 0;
-    unsafe {
+    let init_result = catch_unwind(AssertUnwindSafe(|| unsafe {
         let mut provided = 0;
-        check(
-            ffi::MPI_Init_thread(
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ffi::RSMPI_THREAD_FUNNELED(),
-                &mut provided,
-            ),
-            "MPI_Init_thread",
+        let rc = ffi::MPI_Init_thread(
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ffi::RSMPI_THREAD_FUNNELED(),
+            &mut provided,
         );
-        check(
-            ffi::MPI_Comm_dup(ffi::RSMPI_COMM_WORLD(), &mut raw),
-            "MPI_Comm_dup",
-        );
+        if rc != ffi::RSMPI_SUCCESS() {
+            return Err(format!("MPI_Init_thread returned {rc}"));
+        }
+        let rc = ffi::MPI_Comm_dup(ffi::RSMPI_COMM_WORLD(), &mut raw);
+        if rc != ffi::RSMPI_SUCCESS() {
+            return Err(format!("MPI_Comm_dup returned {rc}"));
+        }
+        if !mpi::is_initialized() {
+            return Err(
+                "MPI_Init_thread succeeded, but mpi::is_initialized() returned false".to_string(),
+            );
+        }
+        Ok(())
+    }));
+    match init_result {
+        Ok(Ok(())) => {}
+        Ok(Err(msg)) => exit_pre_init(Some(&mut watchdog), msg),
+        Err(payload) => exit_pre_init(
+            Some(&mut watchdog),
+            format_args!("MPI initialization panicked: {}", panic_message(&payload)),
+        ),
     }
-    assert!(mpi::is_initialized());
 
     // rsmpi-rt's part: adopt the host's communicator without owning it.
     let comm = ManuallyDrop::new(unsafe { SimpleCommunicator::from_raw(raw) });
@@ -220,14 +301,14 @@ struct WatchdogState {
 }
 
 impl Watchdog {
-    fn start(timeout_secs: Option<u64>) -> Self {
+    fn start(timeout_secs: Option<u64>) -> Result<Self, String> {
         let Some(secs) = timeout_secs else {
-            return Self { inner: None };
+            return Ok(Self { inner: None });
         };
         let timeout = Duration::from_secs(secs);
         let deadline = Instant::now()
             .checked_add(timeout)
-            .unwrap_or_else(|| panic!("{WATCHDOG_ENV}={secs} overflows Instant"));
+            .ok_or_else(|| format!("{WATCHDOG_ENV}={secs} overflows Instant"))?;
         let shared = Arc::new(WatchdogShared {
             state: Mutex::new(WatchdogState {
                 scenario: "init",
@@ -264,14 +345,14 @@ impl Watchdog {
                     state = guard;
                 }
             })
-            .expect("failed to spawn watchdog thread");
-        Self {
+            .map_err(|err| format!("failed to spawn watchdog thread: {err}"))?;
+        Ok(Self {
             inner: Some(WatchdogInner {
                 shared,
                 timeout,
                 handle: Some(handle),
             }),
-        }
+        })
     }
 
     fn enter(&self, scenario: &'static str) {
@@ -305,41 +386,109 @@ impl Drop for Watchdog {
     }
 }
 
-fn watchdog_timeout_secs() -> Option<u64> {
-    let secs = match std::env::var(WATCHDOG_ENV) {
-        Ok(raw) if !raw.trim().is_empty() => raw.trim().parse::<u64>().unwrap_or_else(|_| {
-            panic!("{WATCHDOG_ENV} must be a non-negative integer (seconds), got {raw:?}")
-        }),
-        Ok(_) | Err(std::env::VarError::NotPresent) => DEFAULT_WATCHDOG_SECS,
-        Err(std::env::VarError::NotUnicode(raw)) => {
-            panic!("{WATCHDOG_ENV} is not valid UTF-8: {raw:?}")
-        }
-    };
-    (secs != 0).then_some(secs)
+fn exit_pre_init(watchdog: Option<&mut Watchdog>, msg: impl std::fmt::Display) -> ! {
+    if let Some(watchdog) = watchdog {
+        watchdog.disarm();
+    }
+    eprintln!("native_collectives: {msg}");
+    let _ = std::io::stderr().flush();
+    std::process::exit(1);
 }
 
-fn selected_scenarios() -> Vec<String> {
-    let mut names: Vec<String> = std::env::args().skip(1).collect();
+fn watchdog_timeout_secs() -> Result<Option<u64>, String> {
+    let secs = match std::env::var(WATCHDOG_ENV) {
+        Ok(raw) if !raw.trim().is_empty() => raw.trim().parse::<u64>().map_err(|_| {
+            format!("{WATCHDOG_ENV} must be a non-negative integer (seconds), got {raw:?}")
+        })?,
+        Ok(_) | Err(std::env::VarError::NotPresent) => DEFAULT_WATCHDOG_SECS,
+        Err(std::env::VarError::NotUnicode(raw)) => {
+            return Err(format!("{WATCHDOG_ENV} is not valid UTF-8: {raw:?}"));
+        }
+    };
+    Ok((secs != 0).then_some(secs))
+}
+
+fn preinit_fail_rank() -> Result<Option<u32>, String> {
+    match std::env::var(PREINIT_FAIL_ENV) {
+        Ok(raw) if raw.trim().is_empty() => Ok(None),
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            let Some(digits) = trimmed.strip_prefix("rank") else {
+                return Err(format!(
+                    "{PREINIT_FAIL_ENV} must be `rank<N>` (for example `rank0`), got {raw:?}"
+                ));
+            };
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!(
+                    "{PREINIT_FAIL_ENV} must be `rank<N>` (for example `rank0`), got {raw:?}"
+                ));
+            }
+            let rank = digits
+                .parse::<u32>()
+                .map_err(|_| format!("{PREINIT_FAIL_ENV} rank out of range: {raw:?}"))?;
+            Ok(Some(rank))
+        }
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(raw)) => {
+            Err(format!("{PREINIT_FAIL_ENV} is not valid UTF-8: {raw:?}"))
+        }
+    }
+}
+
+fn launcher_rank() -> Result<Option<u32>, String> {
+    for name in LAUNCHER_RANK_ENVS {
+        match std::env::var(name) {
+            Ok(raw) if !raw.trim().is_empty() => {
+                let rank = raw
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("{name} must be a non-negative integer, got {raw:?}"))?;
+                return Ok(Some(rank));
+            }
+            Ok(_) | Err(std::env::VarError::NotPresent) => continue,
+            Err(std::env::VarError::NotUnicode(raw)) => {
+                return Err(format!("{name} is not valid UTF-8: {raw:?}"));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn selected_scenarios() -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    for arg in std::env::args_os().skip(1) {
+        let name = arg
+            .into_string()
+            .map_err(|raw| format!("scenario argument is not valid UTF-8: {raw:?}"))?;
+        names.push(name);
+    }
     if names.is_empty() {
-        if let Ok(list) = std::env::var("RSMPI_NATIVE_SCENARIOS") {
-            names = list
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .collect();
+        match std::env::var("RSMPI_NATIVE_SCENARIOS") {
+            Ok(list) => {
+                names = list
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect();
+            }
+            Err(std::env::VarError::NotPresent) => {}
+            Err(std::env::VarError::NotUnicode(raw)) => {
+                return Err(format!(
+                    "RSMPI_NATIVE_SCENARIOS is not valid UTF-8: {raw:?}"
+                ));
+            }
         }
     }
     if names.is_empty() {
-        return SCENARIOS.iter().map(|(n, _)| n.to_string()).collect();
+        return Ok(SCENARIOS.iter().map(|(n, _)| n.to_string()).collect());
     }
     for name in &names {
-        assert!(
-            SCENARIOS.iter().any(|(n, _)| n == name),
-            "unknown scenario {name}"
-        );
+        if !SCENARIOS.iter().any(|(n, _)| n == name) {
+            return Err(format!("unknown scenario {name}"));
+        }
     }
-    names
+    Ok(names)
 }
 
 fn check(rc: std::os::raw::c_int, what: &str) {

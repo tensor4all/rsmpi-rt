@@ -75,6 +75,49 @@ echo "native scenarios passed on 2 and 4 ranks"
 # Symbol guard: every carried thunk must be exported by the library the scenarios loaded.
 ci/check-native-symbols.sh "${log}"
 
+# Pre-MPI_Init failure reproduction: rank 0 exits 1 before `MPI_Init_thread` while rank 1
+# proceeds. The whole `mpiexec` job must end nonzero without panicking and within the
+# `${TIMEOUT} 120` cap. A short per-phase watchdog keeps launchers that do not auto-abort
+# pre-PMI exits (e.g. MPICH Hydra) from sitting for the full 120s while `${TIMEOUT} 120`
+# remains the outer bound.
+collectives_skip_marker=$(sed -n 's/^const SKIP_MARKER: &str = "\(.*\)";$/\1/p' tests/native_collectives.rs)
+if [ -z "${collectives_skip_marker}" ]; then
+  echo "could not read SKIP_MARKER from tests/native_collectives.rs" >&2
+  exit 1
+fi
+run_preinit_fail_scenario() {
+  echo "--- ${MPIEXEC} -n 2 native_collectives (RSMPI_NATIVE_PREINIT_FAIL=rank0)"
+  rc=0
+  RSMPI_NATIVE_PREINIT_FAIL=rank0 \
+    RSMPI_NATIVE_WATCHDOG_SECS="${RSMPI_NATIVE_WATCHDOG_SECS:-10}" \
+    "${TIMEOUT}" 120 "${MPIEXEC}" -n 2 "${binary}" all_gather >"${log}" 2>&1 || rc=$?
+  cat "${log}"
+  if [ -z "${RSMPI_NATIVE_EXPECT_FAMILY:-}" ] &&
+    ! grep -aq '^MPI library: ' "${log}" &&
+    grep -aqxF "${collectives_skip_marker}" "${log}"; then
+    echo "no MPI library found; skipping the pre-MPI_Init failure scenario"
+    return 0
+  fi
+  if [ "${rc}" -eq 0 ]; then
+    echo "native_collectives pre-MPI_Init failure: mpiexec exited 0, expected nonzero" >&2
+    exit 1
+  fi
+  if [ "${rc}" -eq 124 ] && ! grep -aq '^watchdog: ' "${log}"; then
+    echo "native_collectives pre-MPI_Init failure: timed out at outer 120s cap" >&2
+    exit 1
+  fi
+  if grep -aq 'panicked at' "${log}"; then
+    echo "native_collectives pre-MPI_Init failure: rank panicked instead of exiting 1" >&2
+    exit 1
+  fi
+  if ! grep -aq 'RSMPI_NATIVE_PREINIT_FAIL=rank0: exiting before MPI_Init' "${log}"; then
+    echo "native_collectives pre-MPI_Init failure: missing rank 0 pre-MPI_Init exit message" >&2
+    exit 1
+  fi
+  echo "native_collectives pre-MPI_Init failure exited nonzero (rc=${rc}) within timeout cap"
+}
+run_preinit_fail_scenario
+
 # `MPI_Abort` scenarios (tests/native_abort.rs), each run under a timeout so an abort that
 # fails to stop the ranks fails the job instead of hanging it.
 abort_binary=$(find_binary native_abort)
