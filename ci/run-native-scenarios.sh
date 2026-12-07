@@ -75,11 +75,29 @@ echo "native scenarios passed on 2 and 4 ranks"
 # Symbol guard: every carried thunk must be exported by the library the scenarios loaded.
 ci/check-native-symbols.sh "${log}"
 
-# Pre-MPI_Init failure reproduction: rank 0 exits 1 before `MPI_Init_thread` while rank 1
-# proceeds. The whole `mpiexec` job must end nonzero without panicking and within the
-# `${TIMEOUT} 120` cap. A short per-phase watchdog keeps launchers that do not auto-abort
-# pre-PMI exits (e.g. MPICH Hydra) from sitting for the full 120s while `${TIMEOUT} 120`
-# remains the outer bound.
+# Pre-MPI_Init failure reproduction (issue #32): rank 0 exits 1 before `MPI_Init_thread` while
+# rank 1 proceeds. The job must end by one of three documented endings; the outer cap alone
+# is never enough:
+#
+#   Open MPI 4  the launcher tears the job down as soon as rank 0 is gone: launcher status 1
+#               within seconds. Rank 0's own line may be lost in the teardown, so nothing but
+#               the status is required.
+#   MPICH       Hydra does not tear the job down; rank 1 waits in `MPI_Init_thread` until its
+#               `init` watchdog exits 124, which Hydra reports as 125. Required: status 125,
+#               rank 0's own line and rank 1's `watchdog: scenario init` line, line-initial.
+#   Open MPI 5  prterun (PRRTE 3) reports the dead rank (`[host:pid] PMIX ERROR:
+#               PMIX_ERR_UNREACH`, then `Abort is in progress`) but never exits: it leaves the
+#               dead rank unreaped and ignores SIGTERM, so only the outer cap ends it (status
+#               124, or 137 after SIGKILL). Measured on Open MPI 5.0.10 and on the CI runner.
+#               Accepted only with that launcher report in the log, so a hang of a rank or a
+#               launcher that printed nothing still fails.
+#
+# Anything else fails: status 0, 124/137 without the Open MPI 5 report, other statuses, a panic.
+# A `watchdog:` line elsewhere in the log does not make a timeout acceptable.
+#
+# Watchdog deadline: 20s (override with RSMPI_NATIVE_WATCHDOG_SECS), above any job start on a
+# CI runner (about 1s), so it cannot fire before rank 1 reaches `MPI_Init_thread`; it only
+# ends the MPICH ending. The outer cap is 40s (+5s to SIGKILL), twice that.
 collectives_skip_marker=$(sed -n 's/^const SKIP_MARKER: &str = "\(.*\)";$/\1/p' tests/native_collectives.rs)
 if [ -z "${collectives_skip_marker}" ]; then
   echo "could not read SKIP_MARKER from tests/native_collectives.rs" >&2
@@ -89,8 +107,8 @@ run_preinit_fail_scenario() {
   echo "--- ${MPIEXEC} -n 2 native_collectives (RSMPI_NATIVE_PREINIT_FAIL=rank0)"
   rc=0
   RSMPI_NATIVE_PREINIT_FAIL=rank0 \
-    RSMPI_NATIVE_WATCHDOG_SECS="${RSMPI_NATIVE_WATCHDOG_SECS:-10}" \
-    "${TIMEOUT}" 120 "${MPIEXEC}" -n 2 "${binary}" all_gather >"${log}" 2>&1 || rc=$?
+    RSMPI_NATIVE_WATCHDOG_SECS="${RSMPI_NATIVE_WATCHDOG_SECS:-20}" \
+    "${TIMEOUT}" -k 5 40 "${MPIEXEC}" -n 2 "${binary}" all_gather >"${log}" 2>&1 || rc=$?
   cat "${log}"
   if [ -z "${RSMPI_NATIVE_EXPECT_FAMILY:-}" ] &&
     ! grep -aq '^MPI library: ' "${log}" &&
@@ -98,23 +116,32 @@ run_preinit_fail_scenario() {
     echo "no MPI library found; skipping the pre-MPI_Init failure scenario"
     return 0
   fi
-  if [ "${rc}" -eq 0 ]; then
-    echo "native_collectives pre-MPI_Init failure: mpiexec exited 0, expected nonzero" >&2
+  preinit_fail() {
+    echo "native_collectives pre-MPI_Init failure: $1 (launcher status ${rc})" >&2
     exit 1
-  fi
-  if [ "${rc}" -eq 124 ] && ! grep -aq '^watchdog: ' "${log}"; then
-    echo "native_collectives pre-MPI_Init failure: timed out at outer 120s cap" >&2
-    exit 1
-  fi
+  }
   if grep -aq 'panicked at' "${log}"; then
-    echo "native_collectives pre-MPI_Init failure: rank panicked instead of exiting 1" >&2
-    exit 1
+    preinit_fail "a rank panicked instead of exiting 1"
   fi
-  if ! grep -aq 'RSMPI_NATIVE_PREINIT_FAIL=rank0: exiting before MPI_Init' "${log}"; then
-    echo "native_collectives pre-MPI_Init failure: missing rank 0 pre-MPI_Init exit message" >&2
-    exit 1
-  fi
-  echo "native_collectives pre-MPI_Init failure exited nonzero (rc=${rc}) within timeout cap"
+  case "${rc}" in
+  0) preinit_fail "mpiexec exited 0, expected nonzero" ;;
+  124 | 137)
+    grep -aq '^\[[^]]*\] PMIX ERROR: PMIX_ERR_UNREACH' "${log}" ||
+      preinit_fail "the outer 40s cap ended the job and the launcher reported no dead rank: a hang"
+    echo "native_collectives pre-MPI_Init failure: Open MPI 5 launcher reported the dead rank and did not exit; the cap ended it"
+    ;;
+  1)
+    echo "native_collectives pre-MPI_Init failure: launcher tore the job down (status 1)"
+    ;;
+  125)
+    grep -aq '^native_collectives: rank 0: RSMPI_NATIVE_PREINIT_FAIL=rank0: exiting before MPI_Init' "${log}" ||
+      preinit_fail "missing rank 0 pre-MPI_Init exit message"
+    grep -aq '^watchdog: scenario init exceeded [0-9][0-9]*s' "${log}" ||
+      preinit_fail "status 125 without rank 1's init watchdog line"
+    echo "native_collectives pre-MPI_Init failure: rank 1's init watchdog ended the job (status 125)"
+    ;;
+  *) preinit_fail "unexpected launcher status" ;;
+  esac
 }
 run_preinit_fail_scenario
 
