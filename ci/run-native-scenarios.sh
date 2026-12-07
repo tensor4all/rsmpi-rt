@@ -56,8 +56,12 @@ binary=$(find_binary native_collectives)
 echo "scenario binary: ${binary}"
 echo "launcher: ${MPIEXEC}; MPI_NATIVE_LIB=${MPI_NATIVE_LIB:-<unset>}; RSMPI_NATIVE_EXPECT_FAMILY=${RSMPI_NATIVE_EXPECT_FAMILY:-<unset>}"
 
+# One log file per stage: a stage's decisions (skip, pass, fail) only ever read the output of its
+# own launcher run, never a leftover of an earlier stage.
 log=$(mktemp)
-trap 'rm -f "${log}"; [ -z "${marker_dir:-}" ] || rm -rf "${marker_dir}"' EXIT
+preinit_log=$(mktemp)
+abort_log=$(mktemp)
+trap 'rm -f "${log}" "${preinit_log}" "${abort_log}"; [ -z "${marker_dir:-}" ] || rm -rf "${marker_dir}"' EXIT
 for n in 2 4; do
   echo "--- ${MPIEXEC} -n ${n}"
   rc=0
@@ -71,6 +75,23 @@ for n in 2 4; do
   fi
 done
 echo "native scenarios passed on 2 and 4 ranks"
+
+# The skip decision, made once from the main run above and shared by every later stage: no MPI
+# library at all (the scenario binary printed its skip marker, no `MPI library:` record, and no
+# family is expected). The later stages skip on it and never decide on their own, so a stage
+# cannot skip while another one fails on the same machine, and when a library was found no
+# stage may skip.
+collectives_skip_marker=$(sed -n 's/^const SKIP_MARKER: &str = "\(.*\)";$/\1/p' tests/native_collectives.rs)
+if [ -z "${collectives_skip_marker}" ]; then
+  echo "could not read SKIP_MARKER from tests/native_collectives.rs" >&2
+  exit 1
+fi
+no_mpi_library=0
+if [ -z "${RSMPI_NATIVE_EXPECT_FAMILY:-}" ] &&
+  ! grep -aq '^MPI library: ' "${log}" &&
+  grep -aqxF "${collectives_skip_marker}" "${log}"; then
+  no_mpi_library=1
+fi
 
 # Symbol guard: every carried thunk must be exported by the library the scenarios loaded.
 ci/check-native-symbols.sh "${log}"
@@ -98,35 +119,28 @@ ci/check-native-symbols.sh "${log}"
 # Watchdog deadline: 20s (override with RSMPI_NATIVE_WATCHDOG_SECS), above any job start on a
 # CI runner (about 1s), so it cannot fire before rank 1 reaches `MPI_Init_thread`; it only
 # ends the MPICH ending. The outer cap is 40s (+5s to SIGKILL), twice that.
-collectives_skip_marker=$(sed -n 's/^const SKIP_MARKER: &str = "\(.*\)";$/\1/p' tests/native_collectives.rs)
-if [ -z "${collectives_skip_marker}" ]; then
-  echo "could not read SKIP_MARKER from tests/native_collectives.rs" >&2
-  exit 1
-fi
 run_preinit_fail_scenario() {
+  if [ "${no_mpi_library}" -eq 1 ]; then
+    echo "no MPI library found; skipping the pre-MPI_Init failure scenario"
+    return 0
+  fi
   echo "--- ${MPIEXEC} -n 2 native_collectives (RSMPI_NATIVE_PREINIT_FAIL=rank0)"
   rc=0
   RSMPI_NATIVE_PREINIT_FAIL=rank0 \
     RSMPI_NATIVE_WATCHDOG_SECS="${RSMPI_NATIVE_WATCHDOG_SECS:-20}" \
-    "${TIMEOUT}" -k 5 40 "${MPIEXEC}" -n 2 "${binary}" all_gather >"${log}" 2>&1 || rc=$?
-  cat "${log}"
-  if [ -z "${RSMPI_NATIVE_EXPECT_FAMILY:-}" ] &&
-    ! grep -aq '^MPI library: ' "${log}" &&
-    grep -aqxF "${collectives_skip_marker}" "${log}"; then
-    echo "no MPI library found; skipping the pre-MPI_Init failure scenario"
-    return 0
-  fi
+    "${TIMEOUT}" -k 5 40 "${MPIEXEC}" -n 2 "${binary}" all_gather >"${preinit_log}" 2>&1 || rc=$?
+  cat "${preinit_log}"
   preinit_fail() {
     echo "native_collectives pre-MPI_Init failure: $1 (launcher status ${rc})" >&2
     exit 1
   }
-  if grep -aq 'panicked at' "${log}"; then
+  if grep -aq 'panicked at' "${preinit_log}"; then
     preinit_fail "a rank panicked instead of exiting 1"
   fi
   case "${rc}" in
   0) preinit_fail "mpiexec exited 0, expected nonzero" ;;
   124 | 137)
-    grep -aq '^\[[^]]*\] PMIX ERROR: PMIX_ERR_UNREACH' "${log}" ||
+    grep -aq '^\[[^]]*\] PMIX ERROR: PMIX_ERR_UNREACH' "${preinit_log}" ||
       preinit_fail "the outer 40s cap ended the job and the launcher reported no dead rank: a hang"
     echo "native_collectives pre-MPI_Init failure: Open MPI 5 launcher reported the dead rank and did not exit; the cap ended it"
     ;;
@@ -134,9 +148,9 @@ run_preinit_fail_scenario() {
     echo "native_collectives pre-MPI_Init failure: launcher tore the job down (status 1)"
     ;;
   125)
-    grep -aq '^native_collectives: rank 0: RSMPI_NATIVE_PREINIT_FAIL=rank0: exiting before MPI_Init' "${log}" ||
+    grep -aq '^native_collectives: rank 0: RSMPI_NATIVE_PREINIT_FAIL=rank0: exiting before MPI_Init' "${preinit_log}" ||
       preinit_fail "missing rank 0 pre-MPI_Init exit message"
-    grep -aq '^watchdog: scenario init exceeded [0-9][0-9]*s' "${log}" ||
+    grep -aq '^watchdog: scenario init exceeded [0-9][0-9]*s' "${preinit_log}" ||
       preinit_fail "status 125 without rank 1's init watchdog line"
     echo "native_collectives pre-MPI_Init failure: rank 1's init watchdog ended the job (status 125)"
     ;;
@@ -150,25 +164,10 @@ run_preinit_fail_scenario
 abort_binary=$(find_binary native_abort)
 fail() {
   echo "native_abort: $1" >&2
-  cat "${log}" >&2
+  cat "${abort_log}" >&2
   exit 1
 }
-# The marker text is read from the Rust source, the single place that defines it. An empty read
-# would make the skip match every empty line, so it fails the script.
-abort_skip_marker=$(sed -n 's/^const SKIP_MARKER: &str = "\(.*\)";$/\1/p' tests/native_abort.rs)
-if [ -z "${abort_skip_marker}" ]; then
-  echo "could not read SKIP_MARKER from tests/native_abort.rs" >&2
-  exit 1
-fi
-# The only skip: the scenario's dedicated marker line, matched exactly (tests/native_abort.rs
-# `SKIP_MARKER`), with no `MPI library:` record in the log and no family expected.
-skipped() {
-  [ -z "${RSMPI_NATIVE_EXPECT_FAMILY:-}" ] &&
-    ! grep -aq '^MPI library: ' "${log}" &&
-    grep -aqxF "${abort_skip_marker}" "${log}"
-}
-
-# Checks of the standalone run: launcher exit status ${1}, output in ${log}, marker files in
+# Checks of the standalone run: launcher exit status ${1}, output in ${abort_log}, marker files in
 # ${marker_dir}.
 #
 # The launcher's exit status must be the errorcode, 7. Open MPI's mpirun returns the exit status
@@ -191,12 +190,12 @@ check_standalone_abort() {
   for f in "$@"; do
     [ ! -e "${f}" ] || fail "standalone mode: ${f##*/} exists: a rank survived or panicked"
   done
-  ! grep -aq 'survived' "${log}" || fail "standalone mode: a rank survived MPI_Abort"
-  ! grep -aEq 'panicked|UnsupportedMpiCall' "${log}" ||
+  ! grep -aq 'survived' "${abort_log}" || fail "standalone mode: a rank survived MPI_Abort"
+  ! grep -aEq 'panicked|UnsupportedMpiCall' "${abort_log}" ||
     fail "standalone mode: a panic, not the launcher, ended the job"
   # What the launcher added to our own lines (`rank N: ...`, `MPI library: ...`). Nothing means
   # its output was lost in the teardown, which the marker files and status 7 stand in for.
-  launcher_lines=$(grep -av -e '^rank [0-9]*: ' -e '^MPI library: ' "${log}" || true)
+  launcher_lines=$(grep -av -e '^rank [0-9]*: ' -e '^MPI library: ' "${abort_log}" || true)
   if [ -z "${launcher_lines}" ]; then
     echo "native_abort: the launcher printed no abort report (output empty or only our own lines); relying on the marker files and the exit status ${status}"
     return 0
@@ -211,18 +210,18 @@ check_standalone_abort() {
 # A skip ends only this function (`return 0`), never the script, so a section added after it
 # still runs.
 run_abort_scenarios() {
+  if [ "${no_mpi_library}" -eq 1 ]; then
+    echo "no MPI library found; skipping the abort scenarios"
+    return 0
+  fi
   # host: the library is loaded before the backend looks; MPI_Abort must be refused and the job
   # must go on. Every rank exits 0 and reports it.
   echo "--- ${MPIEXEC} -n 2 native_abort host"
   rc=0
-  "${TIMEOUT}" 120 "${MPIEXEC}" -n 2 "${abort_binary}" host >"${log}" 2>&1 || rc=$?
-  cat "${log}"
-  if skipped; then
-    echo "no MPI library found; skipping the abort scenarios"
-    return 0
-  fi
+  "${TIMEOUT}" 120 "${MPIEXEC}" -n 2 "${abort_binary}" host >"${abort_log}" 2>&1 || rc=$?
+  cat "${abort_log}"
   [ "${rc}" -eq 0 ] || fail "host mode exited ${rc}, expected 0"
-  [ "$(grep -ac ': MPI_Abort refused, collectives after it ok$' "${log}")" -eq 2 ] ||
+  [ "$(grep -ac ': MPI_Abort refused, collectives after it ok$' "${abort_log}")" -eq 2 ] ||
     fail "host mode: both ranks must report the refusal and the later collectives"
 
   # standalone: the call is real. The job must be torn down by the launcher, not by a panic or a
@@ -234,8 +233,8 @@ run_abort_scenarios() {
   marker_dir=$(mktemp -d)
   rc=0
   RSMPI_ABORT_MARKER_DIR="${marker_dir}" \
-    "${TIMEOUT}" 120 "${MPIEXEC}" -n 2 "${abort_binary}" standalone >"${log}" 2>&1 || rc=$?
-  cat "${log}"
+    "${TIMEOUT}" 120 "${MPIEXEC}" -n 2 "${abort_binary}" standalone >"${abort_log}" 2>&1 || rc=$?
+  cat "${abort_log}"
   check_standalone_abort "${rc}"
   echo "native abort scenarios passed (host refused, standalone aborted)"
 }
