@@ -38,11 +38,22 @@ jobs:
             const p = context.payload;
             if (!p.pull_request && p.workflow_run) {
               // workflow_run does not always list the pull request; a review run's head_sha is the PR head.
-              let prs = p.workflow_run.pull_requests || [];
+              const run = p.workflow_run;
+              let prs = run.pull_requests || [];
               if (prs.length === 0) {
                 const all = await github.paginate(github.rest.pulls.list, { owner: context.repo.owner, repo: context.repo.repo, state: "open", per_page: 100 });
-                prs = all.filter((x) => x.head.sha === p.workflow_run.head_sha);
+                // A head sha is not unique to one PR; prefer the PR whose head repository and branch
+                // match the run's. A missing field drops no candidate.
+                const headRepo = run.head_repository && run.head_repository.full_name;
+                prs = all.filter((x) => (!headRepo || (x.head.repo && x.head.repo.full_name === headRepo))
+                  && (!run.head_branch || x.head.ref === run.head_branch))
+                  .filter((x) => x.head.sha === run.head_sha);
               }
-              if (prs.length) p.pull_request = prs[0];
+              if (prs.length) {
+                p.pull_request = prs[0];
+                core.info(`workflow_run head_sha ${run.head_sha}: using PR #${prs[0].number}`);
+              } else {
+                core.warning(`workflow_run head_sha ${run.head_sha}: no open PR matched by head repository, branch and sha`);
+              }
             }
             await require("./ci/xreview/gate.js").run({ github, context });
