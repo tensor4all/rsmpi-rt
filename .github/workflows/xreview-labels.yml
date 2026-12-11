@@ -40,8 +40,8 @@ jobs:
               // workflow_run does not always list the pull request; a review run's head_sha is the PR head.
               let prs = p.workflow_run.pull_requests || [];
               if (prs.length === 0) {
-                const { data } = await github.rest.pulls.list({ owner: context.repo.owner, repo: context.repo.repo, state: "open", per_page: 100 });
-                prs = data.filter((x) => x.head.sha === p.workflow_run.head_sha);
+                const all = await github.paginate(github.rest.pulls.list, { owner: context.repo.owner, repo: context.repo.repo, state: "open", per_page: 100 });
+                prs = all.filter((x) => x.head.sha === p.workflow_run.head_sha);
               }
               if (prs.length) p.pull_request = prs[0];
             }
