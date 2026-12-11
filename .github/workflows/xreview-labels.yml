@@ -42,12 +42,22 @@ jobs:
               let prs = run.pull_requests || [];
               if (prs.length === 0) {
                 const all = await github.paginate(github.rest.pulls.list, { owner: context.repo.owner, repo: context.repo.repo, state: "open", per_page: 100 });
-                // A head sha is not unique to one PR; prefer the PR whose head repository and branch
-                // match the run's. A missing field drops no candidate.
+                // A head sha is not unique to one PR: match on the sha first, then narrow only while more
+                // than one candidate remains (repo+branch, then branch, then the sha list itself), so a lone
+                // sha match is never dropped. Do not trust head_repository as the PR's head: in a
+                // pull_request_review run of a fork PR GitHub reports the base repository there
+                // (tensor4all/rsmpi-rt) while the PR's head.repo.full_name is the fork, so the repo filter
+                // matches nothing and the branch/sha fallbacks decide. A missing field drops no candidate.
                 const headRepo = run.head_repository && run.head_repository.full_name;
-                prs = all.filter((x) => (!headRepo || (x.head.repo && x.head.repo.full_name === headRepo))
-                  && (!run.head_branch || x.head.ref === run.head_branch))
-                  .filter((x) => x.head.sha === run.head_sha);
+                const headBranch = run.head_branch;
+                const bySha = all.filter((x) => x.head.sha === run.head_sha).sort((a, b) => a.number - b.number);
+                prs = bySha;
+                if (bySha.length > 1) {
+                  const byRepoAndBranch = bySha.filter((x) => headRepo && headBranch
+                    && x.head.repo && x.head.repo.full_name === headRepo && x.head.ref === headBranch);
+                  const byBranch = bySha.filter((x) => headBranch && x.head.ref === headBranch);
+                  prs = [byRepoAndBranch, byBranch, bySha].find((c) => c.length > 0);
+                }
               }
               if (prs.length) {
                 p.pull_request = prs[0];
