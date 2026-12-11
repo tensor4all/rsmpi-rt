@@ -3,12 +3,12 @@
 
 use std::os::raw::c_int;
 
-use crate::{loader::loaded, types::*};
+use crate::{loader::loaded_for, types::*};
 
 macro_rules! constant {
     ($plain:ident, $fnname:ident, $ty:ty, $field:ident) => {
         pub fn $plain() -> $ty {
-            loaded().consts.$field as $ty
+            loaded_for(stringify!($plain)).consts.$field as $ty
         }
         pub fn $fnname() -> $ty {
             $plain()
@@ -596,7 +596,7 @@ pub fn RSMPI_STATUSES_IGNORE_fn() -> *mut MPI_Status {
 /// `MPI_IN_PLACE`: the identified family's own value (`(void *) -1` in MPICH, `1` in Open MPI
 /// and the standard ABI), read once like a handle. The thunks pass it through.
 pub fn RSMPI_IN_PLACE() -> *mut std::ffi::c_void {
-    loaded().consts.in_place as *mut std::ffi::c_void
+    loaded_for("RSMPI_IN_PLACE").consts.in_place as *mut std::ffi::c_void
 }
 /// See [`RSMPI_IN_PLACE`].
 pub fn RSMPI_IN_PLACE_fn() -> *mut std::ffi::c_void {
@@ -606,7 +606,7 @@ pub fn RSMPI_IN_PLACE_fn() -> *mut std::ffi::c_void {
 /// `MPI_UNWEIGHTED`: the family's own value (`2` in Open MPI, `10` in the standard ABI, and
 /// the contents of MPICH's exported variable of that name).
 pub fn RSMPI_UNWEIGHTED() -> *mut c_int {
-    loaded().consts.unweighted as *mut c_int
+    loaded_for("RSMPI_UNWEIGHTED").consts.unweighted as *mut c_int
 }
 /// See [`RSMPI_UNWEIGHTED`].
 pub fn RSMPI_UNWEIGHTED_fn() -> *mut c_int {
@@ -616,7 +616,7 @@ pub fn RSMPI_UNWEIGHTED_fn() -> *mut c_int {
 /// `MPI_WEIGHTS_EMPTY`: the family's own value (`3` in Open MPI, `11` in the standard ABI, and
 /// the contents of MPICH's exported variable of that name).
 pub fn RSMPI_WEIGHTS_EMPTY() -> *mut c_int {
-    loaded().consts.weights_empty as *mut c_int
+    loaded_for("RSMPI_WEIGHTS_EMPTY").consts.weights_empty as *mut c_int
 }
 /// See [`RSMPI_WEIGHTS_EMPTY`].
 pub fn RSMPI_WEIGHTS_EMPTY_fn() -> *mut c_int {

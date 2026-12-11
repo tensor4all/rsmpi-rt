@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+A carried call made while no MPI library can be loaded now raises `UnsupportedMpiCall` with the new
+`UnsupportedReason::NotLoaded` and its own name, counted by `stub_hits()`, instead of a plain `String` panic that
+`stub_hits()` did not count. Every carried `thunk!` function, `constant!` accessor, hand-written function and pointer
+constant passes its name to the new `loader::loaded_for(name)` (the macros do it with `stringify!`, so the generated
+call sites are unchanged; the hand-written ones name themselves in one line), and plain `loaded()` is removed.
+The payload stays `Copy` and cannot hold the `LoadError`, whose text the default panic hook would not print for a
+non-string payload anyway, so the first `NotLoaded` of a process writes it to stderr once; `standalone()` still
+returns it as its `Err`, unchanged. `tests/native_not_loaded.rs` makes the load fail with a nonexistent
+`MPI_NATIVE_LIB` in a child process, on every leg, and checks a `thunk!` function, `MPI_Iprobe`, `MPI_Abort`, a
+`constant!` accessor and `RSMPI_IN_PLACE`. The README names the reason next to the refusals.
+
 Fix: `CartesianCommunicator::coordinates_to_rank` of the safe layer checked the coordinates of a non-periodic
 dimension against `1..=dims[i]` where MPI's `MPI_Cart_rank` takes `0..dims[i]`, so coordinate 0 panicked although it is
 valid, and `dims[i]` passed the check and went to MPI. The check is now `0 <= coord < dims[i]`; a periodic dimension is

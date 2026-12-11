@@ -77,6 +77,11 @@ name = "native_not_exported"
 harness = false
 required-features = ["mpi-native-sys-backend"]
 
+[[test]]
+name = "native_not_loaded"
+harness = false
+required-features = ["mpi-native-sys-backend"]
+
 [[example]]
 name = "complex_numbers"
 required-features = ["complex"]

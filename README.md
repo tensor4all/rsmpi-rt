@@ -189,6 +189,15 @@ loaded library that a Rust library must not call on a host's behalf.
   initialized it still refuses, and a program that loads MPI through the backend and initializes
   it itself can abort.
 
+The other reasons of `UnsupportedMpiCall` are `Stub` (the name is outside the carried surface),
+`NotExported` (above) and `NotLoaded`: no MPI family is loaded and loading one failed, so the call
+named in the payload could not run. Check `MPI_NATIVE_LIB` and the soname search, or call
+`mpi_native_sys::loader::standalone()` first to get the `LoadError`. The `LoadError` text is also
+written to stderr, once per process, when the first call raises `NotLoaded`; the default panic hook
+prints nothing of the payload. `NotLoaded` is counted by `stub_hits()` like the other reasons.
+`ci/run-native-scenarios.sh` runs `tests/native_not_loaded.rs`, which makes the load fail with a
+nonexistent `MPI_NATIVE_LIB` and checks five calls.
+
 ## Optional Features
 
 | Feature | Description |

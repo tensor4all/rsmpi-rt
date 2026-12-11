@@ -59,6 +59,11 @@ pub use types::*;
 ///     missing.to_string(),
 ///     "MPI_Cart_rank is not exported by the loaded MPI library"
 /// );
+/// let unloaded = UnsupportedMpiCall::new("Comm_rank", UnsupportedReason::NotLoaded);
+/// assert_eq!(
+///     unloaded.to_string(),
+///     "MPI_Comm_rank cannot run: no MPI library is loaded"
+/// );
 /// ```
 ///
 /// `#[non_exhaustive]`, so other crates build one with [`UnsupportedMpiCall::new`] and fields
@@ -83,6 +88,10 @@ pub enum UnsupportedReason {
     /// A carried name that the loaded library does not export. Raised at the call, by the
     /// symbol lookup.
     NotExported,
+    /// No MPI family is loaded and loading one failed: the call needed the library and the
+    /// first lookup (`MPI_NATIVE_LIB` or the soname search) found none it could use. The
+    /// `LoadError` text goes to stderr once; [`loader::standalone`] returns it as its `Err`.
+    NotLoaded,
 }
 
 impl UnsupportedMpiCall {
@@ -108,6 +117,9 @@ impl std::fmt::Display for UnsupportedMpiCall {
                 "MPI_{} is not exported by the loaded MPI library",
                 self.name
             ),
+            UnsupportedReason::NotLoaded => {
+                write!(f, "MPI_{} cannot run: no MPI library is loaded", self.name)
+            }
         }
     }
 }
@@ -144,6 +156,11 @@ pub(crate) fn refuse(name: &'static str) -> ! {
 /// Raise the miss of the carried name `name`: the loaded library does not export it.
 pub(crate) fn not_exported(name: &'static str) -> ! {
     raise(name, UnsupportedReason::NotExported)
+}
+
+/// Raise the failed load for the carried call `name`: no MPI library is loaded.
+pub(crate) fn not_loaded(name: &'static str) -> ! {
+    raise(name, UnsupportedReason::NotLoaded)
 }
 
 /// The calls refused while a host owns MPI.

@@ -340,14 +340,22 @@ pub fn standalone() -> Result<&'static Loaded, LoadError> {
     Ok(LIBRARY.get_or_init(|| loaded))
 }
 
-/// The library for the thunks: standalone detection, panicking with the error text if it
-/// fails. The C entry never reaches here before [`library`] has succeeded (D10).
-pub(crate) fn loaded() -> &'static Loaded {
+/// The library for the call `name`: standalone detection. If that fails, the `LoadError` text
+/// goes to stderr (once per process) and the call raises [`crate::UnsupportedMpiCall`] with
+/// [`crate::UnsupportedReason::NotLoaded`] and its own name, counted by [`crate::stub_hits`].
+/// The payload is `Copy` and cannot hold the error text, and the default panic hook prints
+/// nothing of a non-string payload, so stderr is where the cause is shown. The C entry never
+/// reaches here before [`library`] has succeeded (D10).
+pub(crate) fn loaded_for(name: &'static str) -> &'static Loaded {
     if let Some(l) = LIBRARY.get() {
         return l;
     }
     match standalone() {
         Ok(l) => l,
-        Err(e) => panic!("{e}"),
+        Err(e) => {
+            static REPORTED: std::sync::Once = std::sync::Once::new();
+            REPORTED.call_once(|| eprintln!("{e}"));
+            crate::not_loaded(name)
+        }
     }
 }

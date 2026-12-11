@@ -10,6 +10,8 @@
 #   5. `tests/native_not_exported.rs`: a carried function the library lacks raises
 #      `UnsupportedMpiCall` (`NotExported`), shown on a copy of the library in which
 #      ci/hide-symbol.py hides two carried names, next to a control run on the original.
+#   6. `tests/native_not_loaded.rs`: a carried call with no loadable library raises
+#      `UnsupportedMpiCall` (`NotLoaded`). It needs no MPI library and no launcher, so it never skips.
 #
 # Environment:
 #   MPIEXEC          launcher to use (default: mpiexec)
@@ -447,3 +449,37 @@ run_not_exported_scenarios() {
   echo "native not-exported scenarios passed (patched copy raised, control ran)"
 }
 run_not_exported_scenarios
+
+# A carried call made while no library can be loaded raises `UnsupportedMpiCall` (`NotLoaded`)
+# with the call's own name (tests/native_not_loaded.rs). The test starts a child with
+# MPI_NATIVE_LIB at a path that does not exist, so it needs neither a library nor a launcher and
+# runs on every leg. It asserts its own results; the lines checked here show that the child ran
+# the calls and that the check at the end ran.
+run_not_loaded_scenario() {
+  nl_log=$(mktemp)
+  nl_binary=$(find_binary native_not_loaded)
+  echo "--- native_not_loaded"
+  rc=0
+  "${TIMEOUT}" 120 "${nl_binary}" >"${nl_log}" 2>&1 || rc=$?
+  cat "${nl_log}"
+  if [ "${rc}" -ne 0 ]; then
+    rm -f "${nl_log}"
+    echo "native_not_loaded: exited ${rc}, expected 0" >&2
+    exit 1
+  fi
+  for nl_name in Comm_rank Iprobe Abort COMM_WORLD IN_PLACE; do
+    [ "$(grep -ac "^not_loaded: ${nl_name}: raised NotLoaded, counted\$" "${nl_log}")" -eq 1 ] || {
+      rm -f "${nl_log}"
+      echo "native_not_loaded: ${nl_name} was not reported as raised NotLoaded" >&2
+      exit 1
+    }
+  done
+  [ "$(grep -ac '^native_not_loaded: ok: 5 calls raised NotLoaded, LoadError text shown once$' "${nl_log}")" -eq 1 ] || {
+    rm -f "${nl_log}"
+    echo "native_not_loaded: the final check did not report ok" >&2
+    exit 1
+  }
+  rm -f "${nl_log}"
+  echo "native not-loaded scenario passed (five calls raised NotLoaded, the LoadError text shown once)"
+}
+run_not_loaded_scenario

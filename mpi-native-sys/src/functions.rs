@@ -20,7 +20,7 @@ use std::{
 
 use crate::{
     detect::Family,
-    loader::{loaded, Loaded},
+    loader::{loaded_for, Loaded},
     types::*,
 };
 
@@ -255,7 +255,7 @@ macro_rules! ptr_conv {
 macro_rules! thunk {
     ($name:ident ( $( $k:ident $arg:ident $(: $ty:ty)? ),* ) -> $ret:ty) => {
         pub unsafe fn $name($( $arg: neutral_ty!($k $($ty)?) ),*) -> $ret {
-            let lib = loaded();
+            let lib = loaded_for(stringify!($name));
             let csym = &stringify!($name)[..];
             match lib.family {
                 Family::Mpich => {
@@ -297,7 +297,7 @@ mod real_abort {
 /// [`crate::loader::standalone`] loaded the library itself there is no host to protect and this
 /// is the real call.
 pub unsafe fn MPI_Abort(comm: MPI_Comm, errorcode: c_int) -> c_int {
-    if crate::refused(crate::loader::loaded(), "MPI_Abort") {
+    if crate::refused(crate::loader::loaded_for("MPI_Abort"), "MPI_Abort") {
         crate::refuse("MPI_Abort")
     }
     real_abort::MPI_Abort(comm, errorcode)
@@ -350,7 +350,7 @@ pub unsafe fn MPI_Iprobe(
     flag: *mut c_int,
     status: *mut MPI_Status,
 ) -> c_int {
-    let lib = loaded();
+    let lib = loaded_for("MPI_Iprobe");
     let rc = match lib.family {
         Family::Mpich => {
             type F = unsafe extern "C" fn(c_int, c_int, c_int, *mut c_int, *mut c_void) -> c_int;
@@ -387,7 +387,7 @@ pub unsafe fn MPI_Improbe(
     message: *mut MPI_Message,
     status: *mut MPI_Status,
 ) -> c_int {
-    let lib = loaded();
+    let lib = loaded_for("MPI_Improbe");
     let rc = match lib.family {
         Family::Mpich => {
             type F = unsafe extern "C" fn(
@@ -467,7 +467,7 @@ pub unsafe fn MPI_Mrecv(
     message: *mut MPI_Message,
     status: *mut MPI_Status,
 ) -> c_int {
-    let lib = loaded();
+    let lib = loaded_for("MPI_Mrecv");
     let rc = match lib.family {
         Family::Mpich => {
             type F =
@@ -526,7 +526,7 @@ pub unsafe fn MPI_Mrecv(
 /// completion is not defined by the standard, so no test asserts it: the `rc != 0` branch is
 /// reasoned, not shown.
 pub unsafe fn MPI_Wait(request: *mut MPI_Request, status: *mut MPI_Status) -> c_int {
-    let lib = loaded();
+    let lib = loaded_for("MPI_Wait");
     let rc = match lib.family {
         Family::Mpich => {
             type F = unsafe extern "C" fn(*mut c_int, *mut c_void) -> c_int;
@@ -561,7 +561,7 @@ pub unsafe fn MPI_Test(
     flag: *mut c_int,
     status: *mut MPI_Status,
 ) -> c_int {
-    let lib = loaded();
+    let lib = loaded_for("MPI_Test");
     let rc = match lib.family {
         Family::Mpich => {
             type F = unsafe extern "C" fn(*mut c_int, *mut c_int, *mut c_void) -> c_int;
@@ -598,7 +598,7 @@ pub unsafe fn MPI_Test(
 /// after a failed free is not defined by the standard, so no test asserts it: the `rc != 0` branch
 /// is reasoned, not shown.
 pub unsafe fn MPI_Request_free(request: *mut MPI_Request) -> c_int {
-    let lib = loaded();
+    let lib = loaded_for("MPI_Request_free");
     match lib.family {
         Family::Mpich => {
             type F = unsafe extern "C" fn(*mut c_int) -> c_int;
@@ -636,7 +636,7 @@ pub unsafe fn MPI_Imrecv(
     message: *mut MPI_Message,
     request: *mut MPI_Request,
 ) -> c_int {
-    let lib = loaded();
+    let lib = loaded_for("MPI_Imrecv");
     match lib.family {
         Family::Mpich => {
             type F =
@@ -690,7 +690,7 @@ pub unsafe fn MPI_Request_get_status(
     flag: *mut c_int,
     status: *mut MPI_Status,
 ) -> c_int {
-    let lib = loaded();
+    let lib = loaded_for("MPI_Request_get_status");
     let rc = match lib.family {
         Family::Mpich => {
             type F = unsafe extern "C" fn(c_int, *mut c_int, *mut c_void) -> c_int;
@@ -926,7 +926,7 @@ pub unsafe fn MPI_Waitall(
     array_of_requests: *mut MPI_Request,
     array_of_statuses: *mut MPI_Status,
 ) -> c_int {
-    let lib = loaded();
+    let lib = loaded_for("MPI_Waitall");
     let n = array_len(count);
     let mut st = match StatusScratch::begin(lib, array_of_statuses, n) {
         Ok(st) => st,
@@ -968,7 +968,7 @@ pub unsafe fn MPI_Waitall(
 /// branch is reasoned, not shown). The pointer families pass the caller's array through.
 /// `count == 0` starts nothing, and a count above the inline buffer of the scratch takes the heap.
 pub unsafe fn MPI_Startall(count: c_int, array_of_requests: *mut MPI_Request) -> c_int {
-    let lib = loaded();
+    let lib = loaded_for("MPI_Startall");
     let n = array_len(count);
     match lib.family {
         Family::Mpich => {
@@ -1001,7 +1001,7 @@ pub unsafe fn MPI_Testall(
     flag: *mut c_int,
     array_of_statuses: *mut MPI_Status,
 ) -> c_int {
-    let lib = loaded();
+    let lib = loaded_for("MPI_Testall");
     let n = array_len(count);
     let mut st = match StatusScratch::begin(lib, array_of_statuses, n) {
         Ok(st) => st,
@@ -1049,7 +1049,7 @@ pub unsafe fn MPI_Waitsome(
     array_of_indices: *mut c_int,
     array_of_statuses: *mut MPI_Status,
 ) -> c_int {
-    let lib = loaded();
+    let lib = loaded_for("MPI_Waitsome");
     let n = array_len(incount);
     let mut st = match StatusScratch::begin(lib, array_of_statuses, n) {
         Ok(st) => st,
@@ -1114,7 +1114,7 @@ pub unsafe fn MPI_Testsome(
     array_of_indices: *mut c_int,
     array_of_statuses: *mut MPI_Status,
 ) -> c_int {
-    let lib = loaded();
+    let lib = loaded_for("MPI_Testsome");
     let n = array_len(incount);
     let mut st = match StatusScratch::begin(lib, array_of_statuses, n) {
         Ok(st) => st,
@@ -1191,7 +1191,7 @@ pub unsafe fn MPI_Waitany(
     index: *mut c_int,
     status: *mut MPI_Status,
 ) -> c_int {
-    let lib = loaded();
+    let lib = loaded_for("MPI_Waitany");
     let n = array_len(count);
     let rc = match lib.family {
         Family::Mpich => {
@@ -1229,7 +1229,7 @@ pub unsafe fn MPI_Testany(
     flag: *mut c_int,
     status: *mut MPI_Status,
 ) -> c_int {
-    let lib = loaded();
+    let lib = loaded_for("MPI_Testany");
     let n = array_len(count);
     let rc = match lib.family {
         Family::Mpich => {

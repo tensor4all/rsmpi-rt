@@ -96,7 +96,7 @@ mod tests {
     //! not skipped), and the expected backing of every name comes from the source, not from the
     //! generator's tables (`RUST_ONLY`, `VIA`, `CONSTANT_FNS` in `gen/classify_stubs.py`):
     //! a `thunk!`/literal `resolve` name is `Symbol(itself)`; `constant!` names and hand-written
-    //! functions whose body reads `loaded()` are `Constant`; top-level `pub const` / `pub static`
+    //! functions whose body reads `loaded_for(` are `Constant`; top-level `pub const` / `pub static`
     //! items and hand-written functions that call no carried name are `Rust`; a hand-written
     //! function that calls exactly one carried name takes that name's backing (`RSMPI_Wtime`
     //! is `Symbol("MPI_Wtime")`, `RSMPI_IN_PLACE_fn` is `Constant`). The parsing is still the
@@ -249,7 +249,7 @@ mod tests {
              the list cannot say which"
         );
         assert!(depth < 4, "{name}: delegation chain too deep");
-        if body.contains("loaded()") {
+        if body.contains("loaded_for(") {
             return Backing::Constant;
         }
         let calls: Vec<String> = callees(body)
