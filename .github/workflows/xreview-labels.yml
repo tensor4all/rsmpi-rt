@@ -7,14 +7,19 @@
 # Uses pull_request_target (not pull_request) so fork PRs retain the write
 # permissions needed to update labels and check runs; checkout is pinned to
 # the default branch so untrusted PR code is never executed.
+# A `pull_request_review` run on a pull request from a fork always gets a read-only GITHUB_TOKEN, even when
+# `permissions:` asks for write (GitHub: the token is read-only in pull requests from forked repositories).
+# The review event is therefore consumed by xreview-review-relay.yml, which writes nothing; its completed run
+# triggers this workflow through `workflow_run`, where the token has the write permissions declared below.
 name: xreview labels
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review]
-  pull_request_review:
-    types: [submitted, dismissed]
   issue_comment:
     types: [created, edited]
+  workflow_run:
+    workflows: ["xreview review relay"]
+    types: [completed]
 permissions:
   contents: read
   issues: write
@@ -30,4 +35,35 @@ jobs:
       - uses: actions/github-script@v7
         with:
           script: |
+            const p = context.payload;
+            if (!p.pull_request && p.workflow_run) {
+              // workflow_run does not always list the pull request; a review run's head_sha is the PR head.
+              const run = p.workflow_run;
+              let prs = run.pull_requests || [];
+              if (prs.length === 0) {
+                const all = await github.paginate(github.rest.pulls.list, { owner: context.repo.owner, repo: context.repo.repo, state: "open", per_page: 100 });
+                // A head sha is not unique to one PR: match on the sha first, then narrow only while more
+                // than one candidate remains (repo+branch, then branch, then the sha list itself), so a lone
+                // sha match is never dropped. Do not trust head_repository as the PR's head: in a
+                // pull_request_review run of a fork PR GitHub reports the base repository there
+                // (tensor4all/rsmpi-rt) while the PR's head.repo.full_name is the fork, so the repo filter
+                // matches nothing and the branch/sha fallbacks decide. A missing field drops no candidate.
+                const headRepo = run.head_repository && run.head_repository.full_name;
+                const headBranch = run.head_branch;
+                const bySha = all.filter((x) => x.head.sha === run.head_sha).sort((a, b) => a.number - b.number);
+                prs = bySha;
+                if (bySha.length > 1) {
+                  const byRepoAndBranch = bySha.filter((x) => headRepo && headBranch
+                    && x.head.repo && x.head.repo.full_name === headRepo && x.head.ref === headBranch);
+                  const byBranch = bySha.filter((x) => headBranch && x.head.ref === headBranch);
+                  prs = [byRepoAndBranch, byBranch, bySha].find((c) => c.length > 0);
+                }
+              }
+              if (prs.length) {
+                p.pull_request = prs[0];
+                core.info(`workflow_run head_sha ${run.head_sha}: using PR #${prs[0].number}`);
+              } else {
+                core.warning(`workflow_run head_sha ${run.head_sha}: no open PR matched by head repository, branch and sha`);
+              }
+            }
             await require("./ci/xreview/gate.js").run({ github, context });

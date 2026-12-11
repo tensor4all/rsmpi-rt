@@ -1,0 +1,17 @@
+# A `pull_request_review` run on a pull request from a fork always gets a read-only GITHUB_TOKEN, whatever
+# `permissions:` declares, and a review submission cannot trigger `pull_request_target`. This workflow only
+# observes the review event and writes nothing; its completed run triggers xreview-labels.yml through
+# `workflow_run`, which runs in the base repository's context and does have the write permissions declared there.
+name: xreview review relay
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+permissions: {}
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "review $REVIEW_STATE on #$PR_NUMBER"
+        env:
+          REVIEW_STATE: ${{ github.event.review.state }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
