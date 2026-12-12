@@ -2953,8 +2953,10 @@ fn errors_return(comm: &SimpleCommunicator) {
 
 /// The `ho` (only written) and `hio` (passed in, written back) kinds of `thunk!`, through
 /// `MPI_Comm_group`, `MPI_Group_incl`, `MPI_Group_free`, `MPI_Info_create`, `MPI_Info_dup` and
-/// `MPI_Info_free`. On success the caller's handle is written; on a failed call it must be left
-/// untouched (#14), which the second half checks under `MPI_ERRORS_RETURN`.
+/// `MPI_Info_free`, plus `MPI_Comm_get_errhandler` with `MPI_Errhandler_free` (the handle becomes
+/// `RSMPI_ERRHANDLER_NULL`) and `MPI_Info_get_nkeys`/`MPI_Info_dup` on `RSMPI_INFO_ENV`. On success
+/// the caller's handle is written; on a failed call it must be left untouched (#14), which the
+/// second half checks under `MPI_ERRORS_RETURN`.
 fn out_handles(comm: &SimpleCommunicator) {
     let size = comm.size();
     let rank = comm.rank();
@@ -3050,11 +3052,59 @@ fn out_handles(comm: &SimpleCommunicator) {
         );
     }
 
-    // Write-back only on success. An error that belongs to no communicator is reported through
-    // the handler of MPI_COMM_WORLD or MPI_COMM_SELF, depending on the library. The guard sets
-    // MPI_ERRORS_RETURN on both and restores what it found before the scenario leaves.
+    // The guard sets MPI_ERRORS_RETURN on MPI_COMM_WORLD and MPI_COMM_SELF and restores what it
+    // found before the scenario leaves, also when an assertion unwinds. An error that belongs to
+    // no communicator is reported through the handler of one of the two, depending on the
+    // library, so a wrong constant below fails with a return code instead of aborting the job.
     let _errors_return = ErrorsReturn::set();
 
+    // RSMPI_ERRHANDLER_NULL: MPI_Errhandler_free (hio) sets the handle to MPI_ERRHANDLER_NULL
+    // (MPI-4.1 §9.3.4: "Marks the error handler associated with errhandler for deallocation and
+    // sets errhandler to MPI_ERRHANDLER_NULL"). The only errhandler this test can free is one
+    // MPI_Comm_get_errhandler returned: a predefined handler with a raised reference count.
+    let mut handler: ffi::MPI_Errhandler = ffi::RSMPI_ERRHANDLER_NULL();
+    check(
+        unsafe { ffi::MPI_Comm_get_errhandler(comm.as_raw(), &mut handler) },
+        "MPI_Comm_get_errhandler",
+    );
+    let before = handler;
+    check(
+        unsafe { ffi::MPI_Errhandler_free(&mut handler) },
+        "MPI_Errhandler_free",
+    );
+    assert_ne!(handler, before, "Errhandler_free changed the handle");
+    assert_eq!(
+        handler,
+        ffi::RSMPI_ERRHANDLER_NULL(),
+        "Errhandler_free writes ERRHANDLER_NULL"
+    );
+
+    // RSMPI_INFO_ENV: a predefined info object. Its keys are implementation-defined, so only
+    // the return codes and nkeys >= 0 are asserted. It is never freed (predefined object);
+    // the duplicate is.
+    let mut env_keys: Count = -1;
+    check(
+        unsafe { ffi::MPI_Info_get_nkeys(ffi::RSMPI_INFO_ENV(), &mut env_keys) },
+        "MPI_Info_get_nkeys on INFO_ENV",
+    );
+    assert!(env_keys >= 0, "INFO_ENV key count {env_keys}");
+    let mut env_copy: ffi::MPI_Info = ffi::RSMPI_INFO_NULL();
+    check(
+        unsafe { ffi::MPI_Info_dup(ffi::RSMPI_INFO_ENV(), &mut env_copy) },
+        "MPI_Info_dup on INFO_ENV",
+    );
+    let (copy_is_null, copy_is_env) = (
+        env_copy == ffi::RSMPI_INFO_NULL(),
+        env_copy == ffi::RSMPI_INFO_ENV(),
+    );
+    check(
+        unsafe { ffi::MPI_Info_free(&mut env_copy) },
+        "MPI_Info_free of the INFO_ENV duplicate",
+    );
+    assert!(!copy_is_null, "Info_dup of INFO_ENV wrote a handle");
+    assert!(!copy_is_env, "the duplicate is a new object, not INFO_ENV");
+
+    // Write-back only on success.
     const SENTINEL: ffi::MPI_Info = 0x5e17_ab1e;
     let mut exercised = [false; 2];
 
