@@ -149,7 +149,7 @@ built without ROMIO exports no `MPI_File_*` symbol (unconfirmed: no CI lane runs
 `MPI_File_*` call raises `UnsupportedMpiCall` with `reason: NotExported` there. This is shown only
 with a patched copy of each lane's library, not with that build. Integer constants
 pass through untranslated, so take them from the `RSMPI_*` accessors; several (`MPI_LOCK_*`,
-`MPI_COMBINER_*` other than `MPI_COMBINER_NAMED`, ...) are still stubs;
+`MPI_COMBINER_F90_*`, ...) are still stubs;
 the error classes (`MPI_ERR_*`), the attribute keys and the type classes are carried. Every other name in `ffi` is a stub that panics with an `UnsupportedMpiCall` payload and
 increments `mpi_native_sys::stub_hits()`. `ci/run-native-scenarios.sh` runs the scenarios under
 `mpiexec` on whatever MPI library is installed (the lanes and versions CI runs are described in

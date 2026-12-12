@@ -735,6 +735,14 @@ const_table! { addr;
         mpich: 12, ompi: 11, abi: 110,
         cite: sources!(headers),
     }
+    combiner_subarray: c_int [RSMPI_COMBINER_SUBARRAY, RSMPI_COMBINER_SUBARRAY_fn -> c_int] {
+        mpich: 13, ompi: 12, abi: 111,
+        cite: sources!(headers),
+    }
+    combiner_darray: c_int [RSMPI_COMBINER_DARRAY, RSMPI_COMBINER_DARRAY_fn -> c_int] {
+        mpich: 14, ompi: 13, abi: 112,
+        cite: sources!(headers),
+    }
     // `MPI_COMBINER_RESIZED` and `MPI_COMBINER_HINDEXED_BLOCK` follow the other combiners in this
     // order in the MPICH and Open MPI enums (MPICH adds `MPI_COMBINER_VALUE_INDEX` after them,
     // which no row carries). The standard ABI numbers `HINDEXED_BLOCK` (109) right after
@@ -746,6 +754,34 @@ const_table! { addr;
     }
     combiner_hindexed_block: c_int [RSMPI_COMBINER_HINDEXED_BLOCK, RSMPI_COMBINER_HINDEXED_BLOCK_fn -> c_int] {
         mpich: 19, ompi: 18, abi: 109,
+        cite: sources!(headers),
+    }
+    // The array order and distribution arguments of `MPI_Type_create_subarray` and
+    // `MPI_Type_create_darray` (MPI-4.1 sections 5.1.3 and 5.1.4). Open MPI numbers `ORDER_C` and
+    // `DISTRIBUTE_BLOCK` both 0, and `ORDER_FORTRAN` and `DISTRIBUTE_CYCLIC` both 1: they are
+    // arguments of different parameters, so the equal values never meet in one call.
+    order_c: c_int [RSMPI_ORDER_C, RSMPI_ORDER_C_fn -> c_int] {
+        mpich: 56, ompi: 0, abi: 12,
+        cite: sources!(headers),
+    }
+    order_fortran: c_int [RSMPI_ORDER_FORTRAN, RSMPI_ORDER_FORTRAN_fn -> c_int] {
+        mpich: 57, ompi: 1, abi: 15,
+        cite: sources!(headers),
+    }
+    distribute_block: c_int [RSMPI_DISTRIBUTE_BLOCK, RSMPI_DISTRIBUTE_BLOCK_fn -> c_int] {
+        mpich: 121, ompi: 0, abi: 17,
+        cite: sources!(headers),
+    }
+    distribute_cyclic: c_int [RSMPI_DISTRIBUTE_CYCLIC, RSMPI_DISTRIBUTE_CYCLIC_fn -> c_int] {
+        mpich: 122, ompi: 1, abi: 18,
+        cite: sources!(headers),
+    }
+    distribute_none: c_int [RSMPI_DISTRIBUTE_NONE, RSMPI_DISTRIBUTE_NONE_fn -> c_int] {
+        mpich: 123, ompi: 2, abi: 16,
+        cite: sources!(headers),
+    }
+    distribute_dflt_darg: c_int [RSMPI_DISTRIBUTE_DFLT_DARG, RSMPI_DISTRIBUTE_DFLT_DARG_fn -> c_int] {
+        mpich: -49767, ompi: -1, abi: 19,
         cite: sources!(headers),
     }
     byte: usize [RSMPI_BYTE, RSMPI_BYTE_fn -> MPI_Datatype] {
