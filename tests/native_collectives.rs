@@ -6625,6 +6625,28 @@ fn type_envelope_of(datatype: ffi::MPI_Datatype) -> (Count, Count, Count, Count)
     (combiner, ints, addrs, types)
 }
 
+/// `(true_lb, true_extent)` of `datatype` in bytes, as `i64`, from `MPI_Type_get_true_extent` and
+/// `MPI_Type_get_true_extent_x`. The two forms must agree.
+fn type_true_extent_of(datatype: ffi::MPI_Datatype, what: &str) -> (i64, i64) {
+    let (mut true_lb, mut true_extent): (ffi::MPI_Aint, ffi::MPI_Aint) = (-1, -1);
+    check(
+        unsafe { ffi::MPI_Type_get_true_extent(datatype, &mut true_lb, &mut true_extent) },
+        "MPI_Type_get_true_extent",
+    );
+    let (mut true_lb_x, mut true_extent_x): (ffi::MPI_Count, ffi::MPI_Count) = (-1, -1);
+    check(
+        unsafe { ffi::MPI_Type_get_true_extent_x(datatype, &mut true_lb_x, &mut true_extent_x) },
+        "MPI_Type_get_true_extent_x",
+    );
+    let (true_lb, true_extent) = (true_lb as i64, true_extent as i64);
+    assert_eq!(
+        (true_lb_x, true_extent_x),
+        (true_lb, true_extent),
+        "{what}: MPI_Type_get_true_extent_x against MPI_Type_get_true_extent"
+    );
+    (true_lb, true_extent)
+}
+
 /// Sends one instance of `datatype` over `source` to the next rank and receives the previous
 /// rank's message as `received_len` contiguous `i32` (the type signature of the message).
 fn derived_ring_exchange<D: Datatype>(
@@ -6633,11 +6655,23 @@ fn derived_ring_exchange<D: Datatype>(
     datatype: &D,
     received_len: usize,
 ) -> Vec<i32> {
+    derived_ring_exchange_of(comm, source, 1, datatype, received_len)
+}
+
+/// Like `derived_ring_exchange`, with `count` instances of `datatype` (placed one extent apart)
+/// starting at the first element of `source`.
+fn derived_ring_exchange_of<D: Datatype>(
+    comm: &SimpleCommunicator,
+    source: &[i32],
+    count: Count,
+    datatype: &D,
+    received_len: usize,
+) -> Vec<i32> {
     let size = comm.size();
     let rank = comm.rank();
     let mut received = vec![-1i32; received_len];
     // SAFETY: every layout of the scenario stays inside the `source` array.
-    let view = unsafe { mpi::datatype::View::with_count_and_datatype(source, 1, datatype) };
+    let view = unsafe { mpi::datatype::View::with_count_and_datatype(source, count, datatype) };
     mpi::point_to_point::send_receive_into(
         &view,
         &comm.process_at_rank((rank + 1) % size),
@@ -6647,10 +6681,33 @@ fn derived_ring_exchange<D: Datatype>(
     received
 }
 
-/// The scenario `derived_datatypes`: the integer-count constructors, `dup`, `commit` and `free`,
-/// and the pack family on a derived datatype.
+/// A new, uncommitted `MPI_Type_create_resized` of `contiguous(2)` of `i32` with `lb = -4` and
+/// `extent = 16`, made through raw `ffi`. The contiguous type it was built from is freed before
+/// the function returns, which MPI allows: "Freeing a datatype does not affect any other
+/// datatype that was built from the freed datatype" (MPI-4.1 section 5.1.9). The caller owns the returned handle and frees it.
+fn raw_resized_contiguous2() -> ffi::MPI_Datatype {
+    let null = ffi::RSMPI_DATATYPE_NULL();
+    let mut base = null;
+    check(
+        unsafe { ffi::MPI_Type_contiguous(2, i32::equivalent_datatype().as_raw(), &mut base) },
+        "MPI_Type_contiguous",
+    );
+    let mut resized = null;
+    check(
+        unsafe { ffi::MPI_Type_create_resized(base, -4, 16, &mut resized) },
+        "MPI_Type_create_resized",
+    );
+    check(unsafe { ffi::MPI_Type_free(&mut base) }, "MPI_Type_free");
+    assert_eq!(base, null, "MPI_Type_free of the contiguous base");
+    resized
+}
+
+/// The scenario `derived_datatypes`: the integer-count and byte-displacement constructors,
+/// `MPI_Type_create_resized`, `dup`, `commit` and `free`, and the pack family on a derived
+/// datatype.
 ///
-/// Section numbers are those of MPI-4.1: 5.1.2 (constructors), 5.1.7 (extent and bounds), 5.1.9
+/// Section numbers are those of MPI-4.1: 5.1.2 (constructors), 5.1.7 (extent and bounds, and
+/// `MPI_Type_create_resized`), 5.1.8 (true extent), 5.1.9
 /// (commit and free), 5.1.10 (`MPI_Type_dup`), 5.1.13 (decoding), 5.2 and 5.3 (pack and
 /// canonical pack), 7.8 (names) and 14.5.2 (`external32`). The data checks go around a ring with
 /// `MPI_Sendrecv` (the safe `send_receive_into`): rank `r` sends to `r + 1` and receives from
@@ -6721,6 +6778,32 @@ fn derived_datatypes(comm: &SimpleCommunicator) {
             UserDatatype::indexed_block(2, &[6, 1], &int),
             vec![6, 7, 1, 2],
             (2 * 2 * elem, elem, (6 + 2 - 1) * elem),
+        ),
+        (
+            // The byte-displacement forms: displacements are in bytes, so element `e` sits at
+            // byte `4 * e`. 3 blocks of 1 element, 12 bytes apart: elements 0, 3, 6. lb 0; ub =
+            // (3 - 1) * 12 + 4 = 28, so the extent is 28.
+            "heterogeneous_vector(3, 1, 12)",
+            UserDatatype::heterogeneous_vector(3, 1, 12, &int),
+            vec![0, 3, 6],
+            (3 * elem, 0, (3 - 1) * 12 + elem),
+        ),
+        (
+            // 1 element at byte 16 (element 4), then 2 elements at byte 4 (elements 1, 2), in the
+            // order given. lb is the smallest displacement, 4; ub = max(16 + 1 * 4, 4 + 2 * 4) =
+            // 20, so the extent is 20 - 4 = 16.
+            "heterogeneous_indexed([1, 2], [16, 4])",
+            UserDatatype::heterogeneous_indexed(&[1, 2], &[16, 4], &int),
+            vec![4, 1, 2],
+            ((1 + 2) * elem, 4, 16 + elem - 4),
+        ),
+        (
+            // 2 elements at byte 20 (elements 5, 6), then 2 at byte 0 (elements 0, 1). lb 0; ub =
+            // 20 + 2 * 4 = 28, so the extent is 28.
+            "heterogeneous_indexed_block(2, [20, 0])",
+            UserDatatype::heterogeneous_indexed_block(2, &[20, 0], &int),
+            vec![5, 6, 0, 1],
+            (2 * 2 * elem, 0, 20 + 2 * elem),
         ),
     ];
     for (name, datatype, elements, expected) in &layouts {
@@ -6806,6 +6889,54 @@ fn derived_datatypes(comm: &SimpleCommunicator) {
         );
     }
 
+    // `MPI_Type_create_resized` (MPI-4.1 section 5.1.7) of `contiguous(2)` of `i32` with `lb = -4`
+    // and `extent = 16`, through raw `ffi` (the safe layer has no wrapper). The section says the
+    // call "returns in newtype a handle to a new datatype that is identical to oldtype, except
+    // that the lower bound of this new datatype is set to be lb, and its upper bound is set to be
+    // lb + extent", which "affects the behavior of the datatype when used in communication
+    // operations, with count > 1". The type map is the two ints at bytes 0 and 4, so the size is 8
+    // whatever the bounds are, the lower bound is -4 and the extent is 16, in `i64` because `lb`
+    // is negative. Section 5.1.8: `true_lb` is "the lower bound of the corresponding typemap,
+    // ignoring explicit lower bound markers" and `true_extent` is "the extent of the
+    // corresponding typemap, ignoring explicit lower bound and upper bound markers": min disp =
+    // 0 and (4 + 4) - 0 = 8, whatever the resize did.
+    {
+        let mut resized = raw_resized_contiguous2();
+        assert_ne!(resized, null, "the resized handle is live");
+        check(
+            unsafe { ffi::MPI_Type_commit(&mut resized) },
+            "MPI_Type_commit",
+        );
+        // The data come before the queries, so that a wrong extent shows here first. Two
+        // instances sent from byte 4 of the source (`&source[1..]`) lie one extent (16 bytes)
+        // apart: the elements are at bytes 4 and 8 (elements 1, 2) and at 4 + 16 and 8 + 16
+        // (elements 5, 6). An extent of 8 (the true extent) would send elements 1, 2, 3, 4; the
+        // arguments swapped (`lb = 16`, `extent = -4`) would send 1, 2, 0, 1. A wrong `lb` with
+        // the right extent sends the same data: only `MPI_Type_get_extent` below pins `lb`.
+        // SAFETY: the handle stays valid until the `MPI_Type_free` below.
+        let committed = unsafe { DatatypeRef::from_raw(resized) };
+        assert_eq!(
+            derived_ring_exchange_of(comm, &source[1..], 2, &committed, 4),
+            from_previous(&[1, 2, 5, 6]),
+            "resized: two instances from byte 4"
+        );
+        assert_eq!(
+            type_layout_of(resized, "resized"),
+            (2 * elem, -4, 16),
+            "resized: (size, lb, extent)"
+        );
+        assert_eq!(
+            type_true_extent_of(resized, "resized"),
+            (0, 2 * elem),
+            "resized: (true_lb, true_extent)"
+        );
+        let (combiner, ints, addrs, types) = type_envelope_of(resized);
+        assert_eq!(combiner, ffi::RSMPI_COMBINER_RESIZED(), "resized: combiner");
+        assert_eq!((ints, addrs, types), (0, 2, 1), "resized: envelope counts");
+        check(unsafe { ffi::MPI_Type_free(&mut resized) }, "MPI_Type_free");
+        assert_eq!(resized, null, "MPI_Type_free of the resized type");
+    }
+
     // `combiners_of_every_constructor`: every constructor of the scenario reports its combiner and
     // the envelope counts. The counts are MPI-4.1 section 5.1.13, which lists per combiner:
     //   MPI_COMBINER_DUP            ni = 0,           na = 0, nd = 1
@@ -6813,6 +6944,10 @@ fn derived_datatypes(comm: &SimpleCommunicator) {
     //   MPI_COMBINER_VECTOR         ni = 3,           na = 0, nd = 1
     //   MPI_COMBINER_INDEXED        ni = 2 * count + 1, na = 0, nd = 1
     //   MPI_COMBINER_INDEXED_BLOCK  ni = count + 2,   na = 0, nd = 1
+    //   MPI_COMBINER_HVECTOR        ni = 2,           na = 1, nd = 1
+    //   MPI_COMBINER_HINDEXED       ni = count + 1,   na = count, nd = 1
+    //   MPI_COMBINER_HINDEXED_BLOCK ni = 2,           na = count, nd = 1
+    //   MPI_COMBINER_RESIZED        ni = 0,           na = 2, nd = 1
     // `count` is the constructor's own `count` argument. Later constructors append rows.
     type Combiner = (
         &'static str,
@@ -6852,6 +6987,36 @@ fn derived_datatypes(comm: &SimpleCommunicator) {
             || UserDatatype::indexed_block(2, &[6, 1], &i32::equivalent_datatype()),
             ffi::RSMPI_COMBINER_INDEXED_BLOCK,
             (2 + 2, 0, 1),
+        ),
+        (
+            "hvector",
+            || UserDatatype::heterogeneous_vector(3, 1, 12, &i32::equivalent_datatype()),
+            ffi::RSMPI_COMBINER_HVECTOR,
+            (2, 1, 1),
+        ),
+        (
+            // count = 2 blocks.
+            "hindexed",
+            || UserDatatype::heterogeneous_indexed(&[1, 2], &[16, 4], &i32::equivalent_datatype()),
+            ffi::RSMPI_COMBINER_HINDEXED,
+            (2 + 1, 2, 1),
+        ),
+        (
+            // count = 2 blocks.
+            "hindexed_block",
+            || UserDatatype::heterogeneous_indexed_block(2, &[20, 0], &i32::equivalent_datatype()),
+            ffi::RSMPI_COMBINER_HINDEXED_BLOCK,
+            (2, 2, 1),
+        ),
+        (
+            // The raw resized type, owned by a `UserDatatype` so that `Drop` frees it.
+            "resized",
+            || {
+                // SAFETY: a fresh, live, non-null handle that nothing else owns.
+                unsafe { UserDatatype::from_raw(raw_resized_contiguous2()) }
+            },
+            ffi::RSMPI_COMBINER_RESIZED,
+            (0, 2, 1),
         ),
     ];
     for (name, make, combiner, counts) in &combiners {

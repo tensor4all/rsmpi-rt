@@ -206,6 +206,13 @@ OUT_HANDLE_KINDS = {
     "MPI_Type_indexed": {"newtype": "ho"},
     "MPI_Type_create_indexed_block": {"newtype": "ho"},
     "MPI_Type_dup": {"newtype": "ho"},
+    # The byte-displacement constructors and `MPI_Type_create_resized` (MPI-4.1 sections 5.1.2 and
+    # 5.1.7) only write their new handle too. Their `MPI_Aint` arguments put them in the `width`
+    # bucket, which the allowlist opens like any other `handle-out` name.
+    "MPI_Type_create_hvector": {"newtype": "ho"},
+    "MPI_Type_create_hindexed": {"newtype": "ho"},
+    "MPI_Type_create_hindexed_block": {"newtype": "ho"},
+    "MPI_Type_create_resized": {"newtype": "ho"},
     "MPI_Type_commit": {"datatype": "hio"},
     "MPI_Type_free": {"datatype": "hio"},
 }

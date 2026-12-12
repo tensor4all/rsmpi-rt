@@ -715,12 +715,33 @@ const_table! { addr;
         mpich: 4, ompi: 3, abi: 104,
         cite: sources!(headers),
     }
+    combiner_hvector: c_int [RSMPI_COMBINER_HVECTOR, RSMPI_COMBINER_HVECTOR_fn -> c_int] {
+        mpich: 6, ompi: 5, abi: 105,
+        cite: sources!(headers),
+    }
     combiner_indexed: c_int [RSMPI_COMBINER_INDEXED, RSMPI_COMBINER_INDEXED_fn -> c_int] {
         mpich: 7, ompi: 6, abi: 106,
         cite: sources!(headers),
     }
+    combiner_hindexed: c_int [RSMPI_COMBINER_HINDEXED, RSMPI_COMBINER_HINDEXED_fn -> c_int] {
+        mpich: 9, ompi: 8, abi: 107,
+        cite: sources!(headers),
+    }
     combiner_indexed_block: c_int [RSMPI_COMBINER_INDEXED_BLOCK, RSMPI_COMBINER_INDEXED_BLOCK_fn -> c_int] {
         mpich: 10, ompi: 9, abi: 108,
+        cite: sources!(headers),
+    }
+    // `MPI_COMBINER_RESIZED` and `MPI_COMBINER_HINDEXED_BLOCK` follow the other combiners in this
+    // order in the MPICH and Open MPI enums (MPICH adds `MPI_COMBINER_VALUE_INDEX` after them,
+    // which no row carries). The standard ABI numbers `HINDEXED_BLOCK` (109) right after
+    // `INDEXED_BLOCK` (108), before `STRUCT` (110): the values, not the order, are what each arm
+    // carries.
+    combiner_resized: c_int [RSMPI_COMBINER_RESIZED, RSMPI_COMBINER_RESIZED_fn -> c_int] {
+        mpich: 18, ompi: 17, abi: 116,
+        cite: sources!(headers),
+    }
+    combiner_hindexed_block: c_int [RSMPI_COMBINER_HINDEXED_BLOCK, RSMPI_COMBINER_HINDEXED_BLOCK_fn -> c_int] {
+        mpich: 19, ompi: 18, abi: 109,
         cite: sources!(headers),
     }
     byte: usize [RSMPI_BYTE, RSMPI_BYTE_fn -> MPI_Datatype] {

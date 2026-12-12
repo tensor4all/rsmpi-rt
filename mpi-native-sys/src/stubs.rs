@@ -467,36 +467,6 @@ pub unsafe fn MPI_Type_create_f90_real(
     crate::stub("MPI_Type_create_f90_real")
 }
 
-pub unsafe fn MPI_Type_create_hindexed(
-    count: c_int,
-    array_of_blocklengths: *const c_int,
-    array_of_displacements: *const MPI_Aint,
-    oldtype: MPI_Datatype,
-    newtype: *mut MPI_Datatype,
-) -> c_int {
-    crate::stub("MPI_Type_create_hindexed")
-}
-
-pub unsafe fn MPI_Type_create_hindexed_block(
-    count: c_int,
-    blocklength: c_int,
-    array_of_displacements: *const MPI_Aint,
-    oldtype: MPI_Datatype,
-    newtype: *mut MPI_Datatype,
-) -> c_int {
-    crate::stub("MPI_Type_create_hindexed_block")
-}
-
-pub unsafe fn MPI_Type_create_hvector(
-    count: c_int,
-    blocklength: c_int,
-    stride: MPI_Aint,
-    oldtype: MPI_Datatype,
-    newtype: *mut MPI_Datatype,
-) -> c_int {
-    crate::stub("MPI_Type_create_hvector")
-}
-
 pub unsafe fn MPI_Type_create_keyval(
     type_copy_attr_fn: MPI_Type_copy_attr_function,
     type_delete_attr_fn: MPI_Type_delete_attr_function,
@@ -504,15 +474,6 @@ pub unsafe fn MPI_Type_create_keyval(
     extra_state: *mut c_void,
 ) -> c_int {
     crate::stub("MPI_Type_create_keyval")
-}
-
-pub unsafe fn MPI_Type_create_resized(
-    oldtype: MPI_Datatype,
-    lb: MPI_Aint,
-    extent: MPI_Aint,
-    newtype: *mut MPI_Datatype,
-) -> c_int {
-    crate::stub("MPI_Type_create_resized")
 }
 
 pub unsafe fn MPI_Type_create_struct(
@@ -694,38 +655,6 @@ pub fn RSMPI_COMBINER_F90_REAL() -> c_int {
 
 pub fn RSMPI_COMBINER_F90_REAL_fn() -> c_int {
     crate::stub("RSMPI_COMBINER_F90_REAL_fn")
-}
-
-pub fn RSMPI_COMBINER_HINDEXED() -> c_int {
-    crate::stub("RSMPI_COMBINER_HINDEXED")
-}
-
-pub fn RSMPI_COMBINER_HINDEXED_BLOCK() -> c_int {
-    crate::stub("RSMPI_COMBINER_HINDEXED_BLOCK")
-}
-
-pub fn RSMPI_COMBINER_HINDEXED_BLOCK_fn() -> c_int {
-    crate::stub("RSMPI_COMBINER_HINDEXED_BLOCK_fn")
-}
-
-pub fn RSMPI_COMBINER_HINDEXED_fn() -> c_int {
-    crate::stub("RSMPI_COMBINER_HINDEXED_fn")
-}
-
-pub fn RSMPI_COMBINER_HVECTOR() -> c_int {
-    crate::stub("RSMPI_COMBINER_HVECTOR")
-}
-
-pub fn RSMPI_COMBINER_HVECTOR_fn() -> c_int {
-    crate::stub("RSMPI_COMBINER_HVECTOR_fn")
-}
-
-pub fn RSMPI_COMBINER_RESIZED() -> c_int {
-    crate::stub("RSMPI_COMBINER_RESIZED")
-}
-
-pub fn RSMPI_COMBINER_RESIZED_fn() -> c_int {
-    crate::stub("RSMPI_COMBINER_RESIZED_fn")
 }
 
 pub fn RSMPI_COMBINER_STRUCT() -> c_int {
