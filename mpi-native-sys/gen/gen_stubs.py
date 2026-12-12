@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Generate src/stubs.rs and src/generated_thunks.rs from mpi-rt-sys's `ffi` surface.
 
-Every name the hand-written carried set (src/functions.rs, src/constants.rs) does not define
-is either emitted as a `thunk!` line in src/generated_thunks.rs (the `mechanical` bucket of
+Every name the carried set (src/functions.rs, src/constants.rs, and the `const_table!` rows of
+src/consts.rs) does not define is either emitted as a `thunk!` line in src/generated_thunks.rs (the `mechanical` bucket of
 gen/classify_stubs.py) or becomes a panic stub in
 src/stubs.rs.
 
@@ -99,7 +99,7 @@ header = (
 (out_dir / "stubs.rs").write_text(rustfmt(out.getvalue()))
 (pathlib.Path(__file__).resolve().parent / "coverage.md").write_text(classify_stubs.render_coverage(surface))
 
-# Last: the carried list reads `functions.rs`, `generated_thunks.rs`, `constants.rs` and
+# Last: the carried list reads `functions.rs`, `generated_thunks.rs`, `constants.rs`, `consts.rs` and
 # `stubs.rs` from <out-dir>, so it must see the files written above.
 import gen_carried
 

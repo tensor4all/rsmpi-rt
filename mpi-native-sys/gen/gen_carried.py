@@ -14,8 +14,10 @@ The file set is the `pub use <module>::*;` lines of `lib.rs`, so a new re-export
 be skipped. `stubs.rs` gives STUBS (every `crate::stub("NAME")`); every other file gives CARRIED:
 `thunk!(NAME` and literal `resolve(<id>, "NAME")` are `Symbol("NAME")`; every `pub fn` must be
 one of those too (`Symbol(self)`) or be listed in `RUST_ONLY`, `VIA` or `CONSTANT_FNS` of
-`gen/classify_stubs.py`, otherwise this fails naming it; `constant!(A, B, ..)` gives `Constant`
-for both names; every top-level `pub const` / `pub static` is `Rust`. Not covered: `pub type`,
+`gen/classify_stubs.py`, otherwise this fails naming it; `constant!(A, B, ..)` (the aliases in
+`constants.rs`) and the `[A, B -> T]` rows of `const_table!` in `consts.rs`
+(`classify_stubs.table_accessors`) give `Constant` for both names; every top-level `pub const` /
+`pub static` is `Rust`. Not covered: `pub type`,
 `pub struct`, `pub enum`, and names reachable only through a `pub mod` path (`consts::`,
 `loader::`, `detect::`), none of which is a root `ffi` name that needs a library decision.
 """
@@ -100,6 +102,12 @@ def collect(src):
                 if n in carried:
                     die(f"{n} is carried twice")
                 carried[n] = ("Constant", None)
+
+    for a, b in classify_stubs.table_accessors(src):
+        for n in (a, b):
+            if n in carried:
+                die(f"{n} is carried twice")
+            carried[n] = ("Constant", None)
 
     stub_names = re.findall(r'crate::stub\("(\w+)"\)', stubs)
     if len(stub_names) != len(set(stub_names)):
