@@ -79,8 +79,8 @@ REFUSE = {
 
 # The `handle-out` names the generator opens, name by name, together with the test that exercises
 # each (tests/native_collectives.rs: the scenarios `out_handles`, `dist_graph_weights`, `requests`,
-# `mpi_io`, `comm_constructors`, `request_lifecycle`, `mpi_io_nonblocking`, `persistent_requests`
-# and `intercomm`). The signature cannot say whether a `*mut MPI_Xxx` is only written (`ho`)
+# `mpi_io`, `comm_constructors`, `request_lifecycle`, `mpi_io_nonblocking`, `persistent_requests`,
+# `intercomm` and `derived_datatypes`). The signature cannot say whether a `*mut MPI_Xxx` is only written (`ho`)
 # or passed in and written back (`hio`), so each out-pointer parameter is listed with its kind. A
 # name is opened only when every `*mut` single-handle parameter is in this table and every other
 # parameter is mechanical. All other `handle-out` names stay stubs. Add a name here together with
@@ -195,6 +195,19 @@ OUT_HANDLE_KINDS = {
     "MPI_Intercomm_merge": {"newintracomm": "ho"},
     "MPI_Comm_remote_group": {"group": "ho"},
     "MPI_Comm_disconnect": {"comm": "hio"},
+    # Scenario `derived_datatypes` (MPI-4.1 sections 5.1.2, 5.1.9 and 5.1.10). Each constructor only
+    # writes its new handle and never reads the old one. `MPI_Type_commit` takes the handle in and
+    # out and leaves it unchanged (section 5.1.9), so `hio` seeds the slot from the caller's handle
+    # and the copy-back writes the same value. `MPI_Type_free` takes it in and out too: the standard
+    # sets it to `MPI_DATATYPE_NULL` (section 5.1.9), so the copy-back writes that value back, only
+    # when the call returned 0.
+    "MPI_Type_contiguous": {"newtype": "ho"},
+    "MPI_Type_vector": {"newtype": "ho"},
+    "MPI_Type_indexed": {"newtype": "ho"},
+    "MPI_Type_create_indexed_block": {"newtype": "ho"},
+    "MPI_Type_dup": {"newtype": "ho"},
+    "MPI_Type_commit": {"datatype": "hio"},
+    "MPI_Type_free": {"datatype": "hio"},
 }
 
 # The `status-out` names the generator opens, each with the scenario of `tests/native_collectives.rs`

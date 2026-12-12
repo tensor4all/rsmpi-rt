@@ -432,18 +432,6 @@ pub unsafe fn MPI_Type_c2f(datatype: MPI_Datatype) -> MPI_Fint {
     crate::stub("MPI_Type_c2f")
 }
 
-pub unsafe fn MPI_Type_commit(datatype: *mut MPI_Datatype) -> c_int {
-    crate::stub("MPI_Type_commit")
-}
-
-pub unsafe fn MPI_Type_contiguous(
-    count: c_int,
-    oldtype: MPI_Datatype,
-    newtype: *mut MPI_Datatype,
-) -> c_int {
-    crate::stub("MPI_Type_contiguous")
-}
-
 pub unsafe fn MPI_Type_create_darray(
     size: c_int,
     rank: c_int,
@@ -509,16 +497,6 @@ pub unsafe fn MPI_Type_create_hvector(
     crate::stub("MPI_Type_create_hvector")
 }
 
-pub unsafe fn MPI_Type_create_indexed_block(
-    count: c_int,
-    blocklength: c_int,
-    array_of_displacements: *const c_int,
-    oldtype: MPI_Datatype,
-    newtype: *mut MPI_Datatype,
-) -> c_int {
-    crate::stub("MPI_Type_create_indexed_block")
-}
-
 pub unsafe fn MPI_Type_create_keyval(
     type_copy_attr_fn: MPI_Type_copy_attr_function,
     type_delete_attr_fn: MPI_Type_delete_attr_function,
@@ -559,16 +537,8 @@ pub unsafe fn MPI_Type_create_subarray(
     crate::stub("MPI_Type_create_subarray")
 }
 
-pub unsafe fn MPI_Type_dup(oldtype: MPI_Datatype, newtype: *mut MPI_Datatype) -> c_int {
-    crate::stub("MPI_Type_dup")
-}
-
 pub unsafe fn MPI_Type_f2c(datatype: MPI_Fint) -> MPI_Datatype {
     crate::stub("MPI_Type_f2c")
-}
-
-pub unsafe fn MPI_Type_free(datatype: *mut MPI_Datatype) -> c_int {
-    crate::stub("MPI_Type_free")
 }
 
 pub unsafe fn MPI_Type_get_contents(
@@ -583,16 +553,6 @@ pub unsafe fn MPI_Type_get_contents(
     crate::stub("MPI_Type_get_contents")
 }
 
-pub unsafe fn MPI_Type_indexed(
-    count: c_int,
-    array_of_blocklengths: *const c_int,
-    array_of_displacements: *const c_int,
-    oldtype: MPI_Datatype,
-    newtype: *mut MPI_Datatype,
-) -> c_int {
-    crate::stub("MPI_Type_indexed")
-}
-
 pub unsafe fn MPI_Type_struct(
     count: c_int,
     array_of_blocklengths: *const c_int,
@@ -601,16 +561,6 @@ pub unsafe fn MPI_Type_struct(
     newtype: *mut MPI_Datatype,
 ) -> c_int {
     crate::stub("MPI_Type_struct")
-}
-
-pub unsafe fn MPI_Type_vector(
-    count: c_int,
-    blocklength: c_int,
-    stride: c_int,
-    oldtype: MPI_Datatype,
-    newtype: *mut MPI_Datatype,
-) -> c_int {
-    crate::stub("MPI_Type_vector")
 }
 
 pub unsafe fn MPI_Win_allocate(
@@ -714,28 +664,12 @@ pub fn RSMPI_BOTTOM_fn() -> *mut c_void {
     crate::stub("RSMPI_BOTTOM_fn")
 }
 
-pub fn RSMPI_COMBINER_CONTIGUOUS() -> c_int {
-    crate::stub("RSMPI_COMBINER_CONTIGUOUS")
-}
-
-pub fn RSMPI_COMBINER_CONTIGUOUS_fn() -> c_int {
-    crate::stub("RSMPI_COMBINER_CONTIGUOUS_fn")
-}
-
 pub fn RSMPI_COMBINER_DARRAY() -> c_int {
     crate::stub("RSMPI_COMBINER_DARRAY")
 }
 
 pub fn RSMPI_COMBINER_DARRAY_fn() -> c_int {
     crate::stub("RSMPI_COMBINER_DARRAY_fn")
-}
-
-pub fn RSMPI_COMBINER_DUP() -> c_int {
-    crate::stub("RSMPI_COMBINER_DUP")
-}
-
-pub fn RSMPI_COMBINER_DUP_fn() -> c_int {
-    crate::stub("RSMPI_COMBINER_DUP_fn")
 }
 
 pub fn RSMPI_COMBINER_F90_COMPLEX() -> c_int {
@@ -786,22 +720,6 @@ pub fn RSMPI_COMBINER_HVECTOR_fn() -> c_int {
     crate::stub("RSMPI_COMBINER_HVECTOR_fn")
 }
 
-pub fn RSMPI_COMBINER_INDEXED() -> c_int {
-    crate::stub("RSMPI_COMBINER_INDEXED")
-}
-
-pub fn RSMPI_COMBINER_INDEXED_BLOCK() -> c_int {
-    crate::stub("RSMPI_COMBINER_INDEXED_BLOCK")
-}
-
-pub fn RSMPI_COMBINER_INDEXED_BLOCK_fn() -> c_int {
-    crate::stub("RSMPI_COMBINER_INDEXED_BLOCK_fn")
-}
-
-pub fn RSMPI_COMBINER_INDEXED_fn() -> c_int {
-    crate::stub("RSMPI_COMBINER_INDEXED_fn")
-}
-
 pub fn RSMPI_COMBINER_RESIZED() -> c_int {
     crate::stub("RSMPI_COMBINER_RESIZED")
 }
@@ -824,14 +742,6 @@ pub fn RSMPI_COMBINER_SUBARRAY() -> c_int {
 
 pub fn RSMPI_COMBINER_SUBARRAY_fn() -> c_int {
     crate::stub("RSMPI_COMBINER_SUBARRAY_fn")
-}
-
-pub fn RSMPI_COMBINER_VECTOR() -> c_int {
-    crate::stub("RSMPI_COMBINER_VECTOR")
-}
-
-pub fn RSMPI_COMBINER_VECTOR_fn() -> c_int {
-    crate::stub("RSMPI_COMBINER_VECTOR_fn")
 }
 
 pub fn RSMPI_COMM_DUP_FN() -> MPI_Comm_copy_attr_function {
