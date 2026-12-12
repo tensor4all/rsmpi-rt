@@ -2496,6 +2496,78 @@ fn status_arrays(comm: &SimpleCommunicator) {
         }
         sends.wait();
     }
+    comm.barrier();
+
+    // Step 8, `RequestCollection::{wait_some, test_some, wait_any, test_any}` when MPI returns
+    // `MPI_UNDEFINED`: both on an empty collection and after every request has completed.
+    {
+        mpi::request::multiple_scope::<_, _, [i32; 1]>(0, |_scope, coll| {
+            let mut done = Vec::new();
+            coll.wait_some(&mut done);
+            assert!(done.is_empty(), "empty RequestCollection::wait_some");
+            coll.test_some(&mut done);
+            assert!(done.is_empty(), "empty RequestCollection::test_some");
+            assert!(
+                coll.wait_any().is_none(),
+                "empty RequestCollection::wait_any"
+            );
+            assert!(
+                coll.test_any().is_none(),
+                "empty RequestCollection::test_any"
+            );
+        });
+
+        let expected = [700 + rank];
+        let mut recv_buf = [0i32; 1];
+        const SELF_TAG: mpi::Tag = 30_000;
+        mpi::request::multiple_scope(1, |scope, coll| {
+            coll.add(comm.this_process().immediate_receive_into_with_tag(
+                scope,
+                &mut recv_buf,
+                SELF_TAG,
+            ));
+            comm.this_process().send_with_tag(&expected, SELF_TAG);
+            let mut done = Vec::new();
+            coll.wait_some(&mut done);
+            assert_eq!(
+                done.len(),
+                1,
+                "exhausted RequestCollection: first wait_some"
+            );
+            assert_eq!(done[0].0, 0, "exhausted RequestCollection: index");
+            assert_eq!(
+                done[0].1.source_rank(),
+                rank,
+                "exhausted RequestCollection: source"
+            );
+            assert_eq!(
+                done[0].1.tag(),
+                SELF_TAG,
+                "exhausted RequestCollection: tag"
+            );
+            assert_eq!(*done[0].2, expected, "exhausted RequestCollection: payload");
+            assert_eq!(
+                coll.incomplete(),
+                0,
+                "exhausted RequestCollection: incomplete"
+            );
+
+            // `done` still holds the previous completion: `wait_some` and `test_some` must clear
+            // it and return empty when MPI returns `MPI_UNDEFINED`.
+            coll.wait_some(&mut done);
+            assert!(done.is_empty(), "exhausted RequestCollection::wait_some");
+            coll.test_some(&mut done);
+            assert!(done.is_empty(), "exhausted RequestCollection::test_some");
+            assert!(
+                coll.wait_any().is_none(),
+                "exhausted RequestCollection::wait_any"
+            );
+            assert!(
+                coll.test_any().is_none(),
+                "exhausted RequestCollection::test_any"
+            );
+        });
+    }
 }
 
 /// `MPI_Status_set_elements`, `_set_elements_x` and `_set_cancelled` (the generated `sr` kind),

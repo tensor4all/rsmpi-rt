@@ -88,6 +88,26 @@ fn round(world: &impl Communicator, tag_a: Tag, poll: Poll) {
             done.clear();
             poll_some(coll, poll, &mut done);
             check_completion(&done, index_a, tag_a);
+
+            // All requests have completed: MPI returns MPI_UNDEFINED.
+            coll.wait_some(&mut done);
+            assert!(
+                done.is_empty(),
+                "wait_some after completion must leave result empty"
+            );
+            coll.test_some(&mut done);
+            assert!(
+                done.is_empty(),
+                "test_some after completion must leave result empty"
+            );
+            assert!(
+                coll.wait_any().is_none(),
+                "wait_any after completion must return None"
+            );
+            assert!(
+                coll.test_any().is_none(),
+                "test_any after completion must return None"
+            );
         });
     }
 }
@@ -100,6 +120,15 @@ fn main() {
     }
     round(&world, WAIT_SOME_TAG_A, Poll::WaitSome);
     round(&world, TEST_SOME_TAG_A, Poll::TestSome);
+    multiple_scope::<_, _, [i32; 3]>(0, |_scope, coll| {
+        let mut done = Vec::new();
+        coll.wait_some(&mut done);
+        assert!(done.is_empty(), "wait_some on empty collection");
+        coll.test_some(&mut done);
+        assert!(done.is_empty(), "test_some on empty collection");
+        assert!(coll.wait_any().is_none(), "wait_any on empty collection");
+        assert!(coll.test_any().is_none(), "test_any on empty collection");
+    });
     if world.rank() == 1 {
         println!("wait_some and test_some returned the status of the completed request");
     }

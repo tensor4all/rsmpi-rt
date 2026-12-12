@@ -545,6 +545,11 @@ where
 }
 
 /// Request collection for managing multiple requests at the same time.
+///
+/// Created via [`multiple_scope`]. Once all requests in the collection have completed (or when the
+/// collection is empty), [`wait_any`](Self::wait_any) and [`test_any`](Self::test_any) return
+/// `None`, and [`wait_some`](Self::wait_some) and [`test_some`](Self::test_some) return
+/// immediately with `result` empty.
 pub struct RequestCollection<'a, D: ?Sized> {
     /// Array of requests
     requests: Vec<MPI_Request>,
@@ -598,40 +603,103 @@ impl<'a, D: ?Sized> RequestCollection<'a, D> {
         i
     }
 
-    /// Wait for any request to complete, and return an option containing
-    /// (request_index, status, saved_data).
-    pub fn wait_any(&mut self) -> Option<(usize, Status, &'a D)> {
-        let mut i: c_int = 0;
-        let (_res, status) = unsafe {
-            let count = self.requests.len() as c_int;
-            with_uninitialized(|status| {
-                ffi::MPI_Waitany(count, self.requests.as_mut_ptr(), &mut i, status)
-            })
-        };
-
-        let i: usize = i.try_into().expect("could not cast c_int to usize");
+    /// Complete a single request reported by `MPI_Waitany` or `MPI_Testany`.
+    fn complete_any(
+        &mut self,
+        index: c_int,
+        status: MPI_Status,
+        undefined: c_int,
+        request_null: MPI_Request,
+    ) -> Option<(usize, Status, &'a D)> {
+        if index == undefined {
+            return None;
+        }
+        let i: usize = index.try_into().expect("could not cast c_int to usize");
+        assert!(self.requests[i] == request_null);
         self.data[i]
             .take()
             .map(|data| (i, Status::from_raw(status), data))
     }
 
-    /// Wait for some of the requests to complete, fill result with references
-    /// to the (request_index, status, saved_data) for each completed request
-    /// and return the total number of completed requests.
-    pub fn wait_some(&mut self, result: &mut Vec<(usize, Status, &'a D)>) {
-        result.clear();
-        let mut count = 0;
-        unsafe {
-            let n = self.requests.len() as c_int;
-            // NOTE: not using the return value here
-            ffi::MPI_Waitsome(
-                n,
-                self.requests.as_mut_ptr(),
-                &mut count,
-                self.indices.as_mut_ptr(),
-                self.statuses.as_mut_ptr() as *mut MPI_Status,
-            );
+    fn wait_any_with<F>(
+        &mut self,
+        undefined: c_int,
+        request_null: MPI_Request,
+        wait: F,
+    ) -> Option<(usize, Status, &'a D)>
+    where
+        F: FnOnce(c_int, *mut MPI_Request, *mut c_int, *mut MPI_Status) -> c_int,
+    {
+        let mut i: c_int = undefined;
+        let count: c_int = self
+            .requests
+            .len()
+            .try_into()
+            .expect("could not cast usize to c_int");
+        let (_res, status) = unsafe {
+            with_uninitialized(|status| wait(count, self.requests.as_mut_ptr(), &mut i, status))
         };
+
+        self.complete_any(i, status, undefined, request_null)
+    }
+
+    fn test_any_with<F>(
+        &mut self,
+        undefined: c_int,
+        request_null: MPI_Request,
+        test: F,
+    ) -> Option<(usize, Status, &'a D)>
+    where
+        F: FnOnce(c_int, *mut MPI_Request, *mut c_int, *mut c_int, *mut MPI_Status) -> c_int,
+    {
+        let n: c_int = self
+            .requests
+            .len()
+            .try_into()
+            .expect("could not cast usize to c_int");
+        let mut i: c_int = undefined;
+        let mut flag: c_int = 0;
+        let (_, status) = unsafe {
+            with_uninitialized(|status| {
+                test(n, self.requests.as_mut_ptr(), &mut i, &mut flag, status)
+            })
+        };
+
+        if flag != 0 {
+            self.complete_any(i, status, undefined, request_null)
+        } else {
+            None
+        }
+    }
+
+    fn some_with<F>(
+        &mut self,
+        result: &mut Vec<(usize, Status, &'a D)>,
+        undefined: c_int,
+        request_null: MPI_Request,
+        poll: F,
+    ) where
+        F: FnOnce(c_int, *mut MPI_Request, *mut c_int, *mut c_int, *mut MPI_Status) -> c_int,
+    {
+        result.clear();
+        let n: c_int = self
+            .requests
+            .len()
+            .try_into()
+            .expect("could not cast usize to c_int");
+        let mut count: c_int = undefined;
+        // NOTE: not using the return value here
+        poll(
+            n,
+            self.requests.as_mut_ptr(),
+            &mut count,
+            self.indices.as_mut_ptr(),
+            self.statuses.as_mut_ptr().cast::<MPI_Status>(),
+        );
+
+        if count == undefined {
+            return;
+        }
 
         let count: usize = count.try_into().expect("could not cast c_int to usize");
         result.reserve(count);
@@ -640,7 +708,7 @@ impl<'a, D: ?Sized> RequestCollection<'a, D> {
                 .try_into()
                 .expect("could not cast c_int to usize");
             // Persistent requests check
-            assert!(is_null(self.requests[idx]));
+            assert!(self.requests[idx] == request_null);
             if let Some(data) = self.data[idx].take() {
                 // MPI-4.1 section 3.7.5: the status of the i-th completion is at
                 // `array_of_statuses[i]`, not at the request's own index.
@@ -649,6 +717,45 @@ impl<'a, D: ?Sized> RequestCollection<'a, D> {
                 result.push((idx, status, data));
             }
         }
+    }
+
+    /// Wait for any request to complete, returning `Some((request_index, status, saved_data))`.
+    ///
+    /// Returns `None` immediately if the collection has no active requests (either empty or all
+    /// requests have already completed, in which case MPI returns `MPI_UNDEFINED`).
+    ///
+    /// # Standard section(s)
+    ///
+    /// 3.7.5
+    pub fn wait_any(&mut self) -> Option<(usize, Status, &'a D)> {
+        self.wait_any_with(
+            ffi::RSMPI_UNDEFINED_fn(),
+            ffi::RSMPI_REQUEST_NULL_fn(),
+            |count, requests, index, status| unsafe {
+                ffi::MPI_Waitany(count, requests, index, status)
+            },
+        )
+    }
+
+    /// Wait for at least one request to complete, filling `result` with
+    /// `(request_index, status, saved_data)` for each completed request.
+    ///
+    /// Always clears `result` first. If the collection has no active requests (either empty or all
+    /// requests have already completed, in which case MPI returns `MPI_UNDEFINED`), returns
+    /// immediately with `result` empty.
+    ///
+    /// # Standard section(s)
+    ///
+    /// 3.7.5
+    pub fn wait_some(&mut self, result: &mut Vec<(usize, Status, &'a D)>) {
+        self.some_with(
+            result,
+            ffi::RSMPI_UNDEFINED_fn(),
+            ffi::RSMPI_REQUEST_NULL_fn(),
+            |incount, requests, outcount, indices, statuses| unsafe {
+                ffi::MPI_Waitsome(incount, requests, outcount, indices, statuses)
+            },
+        );
     }
 
     /// Wait for all requests to complete, putting (request_index, status, saved_data)
@@ -676,58 +783,46 @@ impl<'a, D: ?Sized> RequestCollection<'a, D> {
         }
     }
 
-    /// Test for the completion of any requests. Returns an option containing
-    /// (request_index, status, saved_data).
+    /// Test for the completion of any request, returning `Some((request_index, status, saved_data))`
+    /// if one completed.
+    ///
+    /// Returns `None` if no active request has completed yet, or if the collection has no active
+    /// requests (either empty or all requests have already completed, in which case MPI returns
+    /// `flag = true` and `index = MPI_UNDEFINED`).
+    ///
+    /// # Standard section(s)
+    ///
+    /// 3.7.5
     pub fn test_any(&mut self) -> Option<(usize, Status, &'a D)> {
-        let n = self.requests.len() as c_int;
-        let mut i = 0;
-        let mut flag = 0;
-        let (_, status) = unsafe {
-            with_uninitialized(|status| {
-                ffi::MPI_Testany(n, self.requests.as_mut_ptr(), &mut i, &mut flag, status)
-            })
-        };
-
-        if flag != 0 {
-            let i: usize = i.try_into().expect("could not cast c_int to usize");
-            assert!(is_null(self.requests[i]));
-            self.data[i]
-                .take()
-                .map(|data| (i, Status::from_raw(status), data))
-        } else {
-            None
-        }
+        self.test_any_with(
+            ffi::RSMPI_UNDEFINED_fn(),
+            ffi::RSMPI_REQUEST_NULL_fn(),
+            |count, requests, index, flag, status| unsafe {
+                ffi::MPI_Testany(count, requests, index, flag, status)
+            },
+        )
     }
 
-    /// Test for the completion of some requests. Completed request data will be
-    /// stored in the result buffer in a tuple (request_index, status, saved_data).
+    /// Test for the completion of some requests, filling `result` with
+    /// `(request_index, status, saved_data)` for each completed request.
+    ///
+    /// Always clears `result` first. If no active request has completed yet (`outcount == 0`), or if
+    /// the collection has no active requests (either empty or all requests have already completed,
+    /// in which case MPI returns `outcount = MPI_UNDEFINED`), returns immediately with `result`
+    /// empty.
+    ///
+    /// # Standard section(s)
+    ///
+    /// 3.7.5
     pub fn test_some(&mut self, result: &mut Vec<(usize, Status, &'a D)>) {
-        result.clear();
-        let n = self.requests.len() as c_int;
-        let mut count = 0;
-        unsafe {
-            ffi::MPI_Testsome(
-                n,
-                self.requests.as_mut_ptr(),
-                &mut count,
-                self.indices.as_mut_ptr(),
-                self.statuses.as_mut_ptr() as *mut MPI_Status,
-            );
-        }
-
-        let count: usize = count.try_into().expect("could not cast c_int to usize");
-        result.reserve(count);
-        for i in 0..count {
-            let idx: usize = self.indices[i]
-                .try_into()
-                .expect("could not cast c_int to usize");
-            assert!(is_null(self.requests[idx]));
-            // As in `wait_some()`: the i-th completion's status is at `array_of_statuses[i]`.
-            let status = unsafe { self.statuses[i].assume_init() };
-            if let Some(data) = self.data[idx].take() {
-                result.push((idx, Status::from_raw(status), data));
-            }
-        }
+        self.some_with(
+            result,
+            ffi::RSMPI_UNDEFINED_fn(),
+            ffi::RSMPI_REQUEST_NULL_fn(),
+            |incount, requests, outcount, indices, statuses| unsafe {
+                ffi::MPI_Testsome(incount, requests, outcount, indices, statuses)
+            },
+        );
     }
 
     /// Test for the completion of all requests. Saved data used by the
@@ -766,5 +861,357 @@ impl<'a, D: ?Sized> Drop for RequestCollection<'a, D> {
         if !self.data.iter().all(|c| c.is_none()) {
             panic!("some requests have not completed");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Value of `MPI_UNDEFINED` in MPICH, Open MPI, and the MPI 5.0 Standard ABI.
+    const TEST_UNDEFINED: c_int = -32766;
+
+    /// Construct a dummy `MPI_Request` handle from a small byte tag (`0` = null, non-zero = active).
+    /// Valid across every backend (`c_int`, `usize`, or raw pointer); test mocks never dereference
+    /// the handle and only compare it by value.
+    fn fake_request(tag: u8) -> MPI_Request {
+        let mut req = MaybeUninit::<MPI_Request>::zeroed();
+        unsafe {
+            ptr::write(req.as_mut_ptr().cast::<u8>(), tag);
+            req.assume_init()
+        }
+    }
+
+    fn fake_status(source: c_int, tag: c_int) -> MPI_Status {
+        let mut raw = unsafe { MaybeUninit::<MPI_Status>::zeroed().assume_init() };
+        raw.MPI_SOURCE = source;
+        raw.MPI_TAG = tag;
+        raw
+    }
+
+    fn push_mock<'a, D: ?Sized>(
+        coll: &mut RequestCollection<'a, D>,
+        req: MPI_Request,
+        data: &'a D,
+    ) -> usize {
+        let i = coll.requests.len();
+        coll.requests.push(req);
+        coll.data.push(Some(data));
+        coll.statuses.push(MaybeUninit::<MPI_Status>::zeroed());
+        coll.indices.push(0);
+        i
+    }
+
+    fn all_null(count: c_int, requests: *mut MPI_Request, null_req: MPI_Request) -> bool {
+        let n = usize::try_from(count).expect("non-negative count");
+        (0..n).all(|k| unsafe { *requests.add(k) == null_req })
+    }
+
+    #[test]
+    fn wait_any_handles_mpi_undefined_on_empty_and_exhausted_collection() {
+        let null_req = fake_request(0);
+
+        // Empty collection: MPI_Waitany returns index = MPI_UNDEFINED immediately.
+        let mut empty = RequestCollection::<i32>::new(0);
+        let res = empty.wait_any_with(TEST_UNDEFINED, null_req, |count, _, index, status| {
+            assert_eq!(count, 0);
+            unsafe {
+                *index = TEST_UNDEFINED;
+                *status = fake_status(-1, -1);
+            }
+            0
+        });
+        assert!(res.is_none());
+
+        // Non-empty collection: complete both requests, then call again once all handles are null.
+        let (d0, d1) = (10i32, 20i32);
+        let mut coll = RequestCollection::<i32>::new(2);
+        assert_eq!(push_mock(&mut coll, fake_request(1), &d0), 0);
+        assert_eq!(push_mock(&mut coll, fake_request(2), &d1), 1);
+        assert_eq!(coll.incomplete(), 2);
+
+        let first = coll.wait_any_with(TEST_UNDEFINED, null_req, |count, reqs, index, status| {
+            assert_eq!(count, 2);
+            unsafe {
+                *reqs.add(1) = null_req;
+                *index = 1;
+                *status = fake_status(2, 42);
+            }
+            0
+        });
+        let (idx, st, val) = first.expect("request 1 should complete");
+        assert_eq!((idx, st.source_rank(), st.tag(), *val), (1, 2, 42, 20));
+        assert_eq!(coll.incomplete(), 1);
+
+        let second = coll.wait_any_with(TEST_UNDEFINED, null_req, |count, reqs, index, status| {
+            assert_eq!(count, 2);
+            unsafe {
+                assert!(*reqs.add(1) == null_req);
+                *reqs = null_req;
+                *index = 0;
+                *status = fake_status(1, 7);
+            }
+            0
+        });
+        let (idx, st, val) = second.expect("request 0 should complete");
+        assert_eq!((idx, st.source_rank(), st.tag(), *val), (0, 1, 7, 10));
+        assert_eq!(coll.incomplete(), 0);
+
+        // All requests are now MPI_REQUEST_NULL: MPI_Waitany returns MPI_UNDEFINED.
+        let after = coll.wait_any_with(TEST_UNDEFINED, null_req, |count, reqs, index, status| {
+            assert!(all_null(count, reqs, null_req));
+            unsafe {
+                *index = TEST_UNDEFINED;
+                *status = fake_status(-1, -1);
+            }
+            0
+        });
+        assert!(after.is_none());
+    }
+
+    #[test]
+    fn test_any_handles_flag_zero_and_mpi_undefined() {
+        let null_req = fake_request(0);
+
+        // Empty collection: MPI_Testany returns flag = true (1) and index = MPI_UNDEFINED.
+        let mut empty = RequestCollection::<i32>::new(0);
+        let res = empty.test_any_with(TEST_UNDEFINED, null_req, |count, _, index, flag, status| {
+            assert_eq!(count, 0);
+            unsafe {
+                *flag = 1;
+                *index = TEST_UNDEFINED;
+                *status = fake_status(-1, -1);
+            }
+            0
+        });
+        assert!(res.is_none());
+
+        let d0 = 99i32;
+        let mut coll = RequestCollection::<i32>::new(1);
+        assert_eq!(push_mock(&mut coll, fake_request(1), &d0), 0);
+
+        // Active request not yet complete: flag = 0.
+        let pending = coll.test_any_with(TEST_UNDEFINED, null_req, |count, _, index, flag, _| {
+            assert_eq!(count, 1);
+            unsafe {
+                *flag = 0;
+                *index = TEST_UNDEFINED;
+            }
+            0
+        });
+        assert!(pending.is_none());
+        assert_eq!(coll.incomplete(), 1);
+
+        // Active request completes: flag = 1, index = 0.
+        let done = coll.test_any_with(
+            TEST_UNDEFINED,
+            null_req,
+            |count, reqs, index, flag, status| {
+                assert_eq!(count, 1);
+                unsafe {
+                    *reqs = null_req;
+                    *flag = 1;
+                    *index = 0;
+                    *status = fake_status(3, 55);
+                }
+                0
+            },
+        );
+        let (idx, st, val) = done.expect("request 0 should complete");
+        assert_eq!((idx, st.source_rank(), st.tag(), *val), (0, 3, 55, 99));
+        assert_eq!(coll.incomplete(), 0);
+
+        // Exhausted collection: flag = 1, index = MPI_UNDEFINED.
+        let after = coll.test_any_with(
+            TEST_UNDEFINED,
+            null_req,
+            |count, reqs, index, flag, status| {
+                assert!(all_null(count, reqs, null_req));
+                unsafe {
+                    *flag = 1;
+                    *index = TEST_UNDEFINED;
+                    *status = fake_status(-1, -1);
+                }
+                0
+            },
+        );
+        assert!(after.is_none());
+    }
+
+    #[test]
+    fn wait_some_clears_result_and_handles_mpi_undefined() {
+        let null_req = fake_request(0);
+        let (sentinel, d0, d1) = (0i32, 100i32, 200i32);
+
+        // Empty collection: clears existing result and returns empty on MPI_UNDEFINED.
+        let mut empty = RequestCollection::<i32>::new(0);
+        let mut done = vec![(0, Status::from_raw(fake_status(0, 0)), &sentinel)];
+        empty.some_with(
+            &mut done,
+            TEST_UNDEFINED,
+            null_req,
+            |incount, _, outcount, _, _| {
+                assert_eq!(incount, 0);
+                unsafe {
+                    *outcount = TEST_UNDEFINED;
+                }
+                0
+            },
+        );
+        assert!(done.is_empty());
+
+        // Two requests: complete out of order, then call again while `done` is still non-empty.
+        let mut coll = RequestCollection::<i32>::new(2);
+        assert_eq!(push_mock(&mut coll, fake_request(1), &d0), 0);
+        assert_eq!(push_mock(&mut coll, fake_request(2), &d1), 1);
+
+        coll.some_with(
+            &mut done,
+            TEST_UNDEFINED,
+            null_req,
+            |incount, reqs, outcount, indices, statuses| {
+                assert_eq!(incount, 2);
+                unsafe {
+                    *reqs.add(1) = null_req;
+                    *outcount = 1;
+                    *indices = 1;
+                    *statuses = fake_status(4, 12);
+                }
+                0
+            },
+        );
+        assert_eq!(done.len(), 1);
+        assert_eq!(
+            (
+                done[0].0,
+                done[0].1.source_rank(),
+                done[0].1.tag(),
+                *done[0].2
+            ),
+            (1, 4, 12, 200)
+        );
+
+        coll.some_with(
+            &mut done,
+            TEST_UNDEFINED,
+            null_req,
+            |incount, reqs, outcount, indices, statuses| {
+                assert_eq!(incount, 2);
+                unsafe {
+                    *reqs = null_req;
+                    *outcount = 1;
+                    *indices = 0;
+                    *statuses = fake_status(5, 11);
+                }
+                0
+            },
+        );
+        assert_eq!(done.len(), 1);
+        assert_eq!(
+            (
+                done[0].0,
+                done[0].1.source_rank(),
+                done[0].1.tag(),
+                *done[0].2
+            ),
+            (0, 5, 11, 100)
+        );
+        assert_eq!(coll.incomplete(), 0);
+
+        // Exhausted collection: `done` is cleared and left empty when MPI returns MPI_UNDEFINED.
+        coll.some_with(
+            &mut done,
+            TEST_UNDEFINED,
+            null_req,
+            |incount, reqs, outcount, _, _| {
+                assert!(all_null(incount, reqs, null_req));
+                unsafe {
+                    *outcount = TEST_UNDEFINED;
+                }
+                0
+            },
+        );
+        assert!(done.is_empty());
+    }
+
+    #[test]
+    fn test_some_handles_zero_and_mpi_undefined() {
+        let null_req = fake_request(0);
+        let (d0, d1) = (1i32, 2i32);
+        let mut coll = RequestCollection::<i32>::new(2);
+        assert_eq!(push_mock(&mut coll, fake_request(1), &d0), 0);
+        assert_eq!(push_mock(&mut coll, fake_request(2), &d1), 1);
+
+        // Nothing ready yet: outcount = 0 leaves `done` empty.
+        let mut done = vec![(0, Status::from_raw(fake_status(0, 0)), &d0)];
+        coll.some_with(
+            &mut done,
+            TEST_UNDEFINED,
+            null_req,
+            |incount, _, outcount, _, _| {
+                assert_eq!(incount, 2);
+                unsafe {
+                    *outcount = 0;
+                }
+                0
+            },
+        );
+        assert!(done.is_empty());
+        assert_eq!(coll.incomplete(), 2);
+
+        // Both complete out of order in one call.
+        coll.some_with(
+            &mut done,
+            TEST_UNDEFINED,
+            null_req,
+            |incount, reqs, outcount, indices, statuses| {
+                assert_eq!(incount, 2);
+                unsafe {
+                    *reqs = null_req;
+                    *reqs.add(1) = null_req;
+                    *outcount = 2;
+                    *indices = 1;
+                    *indices.add(1) = 0;
+                    *statuses = fake_status(0, 22);
+                    *statuses.add(1) = fake_status(0, 21);
+                }
+                0
+            },
+        );
+        assert_eq!(done.len(), 2);
+        assert_eq!(
+            (
+                done[0].0,
+                done[0].1.source_rank(),
+                done[0].1.tag(),
+                *done[0].2
+            ),
+            (1, 0, 22, 2)
+        );
+        assert_eq!(
+            (
+                done[1].0,
+                done[1].1.source_rank(),
+                done[1].1.tag(),
+                *done[1].2
+            ),
+            (0, 0, 21, 1)
+        );
+        assert_eq!(coll.incomplete(), 0);
+
+        // Exhausted collection: outcount = MPI_UNDEFINED clears `done` and leaves it empty.
+        coll.some_with(
+            &mut done,
+            TEST_UNDEFINED,
+            null_req,
+            |incount, reqs, outcount, _, _| {
+                assert!(all_null(incount, reqs, null_req));
+                unsafe {
+                    *outcount = TEST_UNDEFINED;
+                }
+                0
+            },
+        );
+        assert!(done.is_empty());
     }
 }
