@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Fix: `RequestCollection::wait_any()`, `test_any()`, `wait_some()`, and `test_some()` now check
+for `MPI_UNDEFINED` before casting the returned index or count to `usize`. When the collection has
+no active requests (empty or all requests already completed), `wait_any()` and `test_any()` return
+`None` and `wait_some()` and `test_some()` clear `result` and return immediately with `result`
+empty, matching MPI-4.1 section 3.7.5 instead of panicking.
+
 Internal refactor, no behaviour change: the predefined constants of `mpi-native-sys` are one row each in the new
 `const_table!` of `consts.rs` (the `Consts` field, the three per-family values, the accessor pair and the sources
 of the values), which generates the struct, `Consts::for_family` and the `RSMPI_*` accessors that `constants.rs`
