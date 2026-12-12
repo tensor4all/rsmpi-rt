@@ -44,7 +44,8 @@ def rustfmt(src):
 # Computed in Rust, no library needed.
 RUST_ONLY = {"MPI_Aint_add", "MPI_Aint_diff", "RSMPI_SUCCESS", "RSMPI_SUCCESS_fn",
              "RSMPI_STATUS_IGNORE", "RSMPI_STATUS_IGNORE_fn",
-             "RSMPI_STATUSES_IGNORE", "RSMPI_STATUSES_IGNORE_fn"}
+             "RSMPI_STATUSES_IGNORE", "RSMPI_STATUSES_IGNORE_fn",
+             "RSMPI_BOTTOM", "RSMPI_BOTTOM_fn"}
 # Forwards to another carried function.
 VIA = {"RSMPI_Wtime": "MPI_Wtime", "RSMPI_Wtick": "MPI_Wtick"}
 # RSMPI_* accessors of the loaded family's table (pointer sentinels).
@@ -313,7 +314,6 @@ SENTINEL_NAMES = {
 
 # Pointer-sentinel accessors that stay stubs: carried only with a test that reaches them.
 SENTINEL_STUB_REASONS = {
-    "RSMPI_BOTTOM": "pointer sentinel, null in every family; stays a stub until an absolute-address derived type test can use it",
     "RSMPI_ERRCODES_IGNORE": "pointer sentinel, null in every family; stays a stub until the spawn functions are carried",
     "RSMPI_ARGV_NULL": "pointer sentinel, null in every family; stays a stub until the spawn functions are carried",
     "RSMPI_ARGVS_NULL": "pointer sentinel, null in every family; stays a stub until the spawn functions are carried",

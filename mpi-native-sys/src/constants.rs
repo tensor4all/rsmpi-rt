@@ -69,6 +69,25 @@ pub fn RSMPI_STATUSES_IGNORE_fn() -> *mut MPI_Status {
     std::ptr::null_mut()
 }
 
+/// `MPI_BOTTOM`: the base address of absolute displacements (MPI-4.1 sections 2.5.6 and 5.1.12), a null
+/// pointer in every family, so no library is needed. The maintainer's decision on
+/// [#10](https://github.com/tensor4all/rsmpi-rt/issues/10#issuecomment-7423032734) is that the
+/// pointer sentinels are the family's own values; this one is the same null everywhere. The
+/// header lines, one per family:
+/// - MPICH `v5.0.2`, `src/include/mpi.h.in` L546: `#define MPI_BOTTOM (void *)0`;
+/// - Open MPI `v4.1.6`, `ompi/include/mpi.h.in` L525: `((void *) 0)`;
+/// - the standard ABI, `mpi-forum/mpi-abi-stubs` `d224b2bf`, `mpi.h` L272: `((void*)0)`.
+///
+/// Hand-written rather than a `const_table!` row because it is a pointer accessor with no
+/// per-family value to read; it is `Backing::Rust`.
+pub fn RSMPI_BOTTOM() -> *mut std::ffi::c_void {
+    std::ptr::null_mut::<std::ffi::c_void>()
+}
+/// See [`RSMPI_BOTTOM`].
+pub fn RSMPI_BOTTOM_fn() -> *mut std::ffi::c_void {
+    std::ptr::null_mut::<std::ffi::c_void>()
+}
+
 /// `MPI_IN_PLACE`: the identified family's own value (`(void *) -1` in MPICH, `1` in Open MPI
 /// and the standard ABI), read once like a handle. The thunks pass it through.
 pub fn RSMPI_IN_PLACE() -> *mut std::ffi::c_void {

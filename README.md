@@ -96,7 +96,8 @@ The pointer sentinels `RSMPI_IN_PLACE`, `RSMPI_UNWEIGHTED` and `RSMPI_WEIGHTS_EM
 loaded family's own value (MPICH reads the contents of its exported `MPI_UNWEIGHTED` and
 `MPI_WEIGHTS_EMPTY` variables at load) and the thunks pass them through. `RSMPI_STATUS_IGNORE` and
 `RSMPI_STATUSES_IGNORE` stay the neutral null: the thunks translate them to the family's own sentinel (one
-value for both in every family). `RSMPI_BOTTOM`, `RSMPI_ERRCODES_IGNORE`, `RSMPI_ARGV_NULL`, `RSMPI_ARGVS_NULL` and the
+value for both in every family). `RSMPI_BOTTOM` is the null pointer in every family and needs no library (scenario `derived_datatypes`
+sends a struct type with absolute displacements from it). `RSMPI_ERRCODES_IGNORE`, `RSMPI_ARGV_NULL`, `RSMPI_ARGVS_NULL` and the
 `RSMPI_F_*` status sentinels stay stubs until a test can reach them (`mpi-native-sys/gen/coverage.md` gives the reason of each).
 `MPI_Recv`, `MPI_Probe`, `MPI_Mprobe`, `MPI_Improbe`, `MPI_Mrecv`, `MPI_Sendrecv` and `MPI_Sendrecv_replace` write an
 `MPI_Status` and need no request, so they are carried (scenario `status_out`): the thunk reads the library's status

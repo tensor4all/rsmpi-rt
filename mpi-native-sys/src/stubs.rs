@@ -476,16 +476,6 @@ pub unsafe fn MPI_Type_create_keyval(
     crate::stub("MPI_Type_create_keyval")
 }
 
-pub unsafe fn MPI_Type_create_struct(
-    count: c_int,
-    array_of_blocklengths: *const c_int,
-    array_of_displacements: *const MPI_Aint,
-    array_of_types: *const MPI_Datatype,
-    newtype: *mut MPI_Datatype,
-) -> c_int {
-    crate::stub("MPI_Type_create_struct")
-}
-
 pub unsafe fn MPI_Type_create_subarray(
     ndims: c_int,
     array_of_sizes: *const c_int,
@@ -500,18 +490,6 @@ pub unsafe fn MPI_Type_create_subarray(
 
 pub unsafe fn MPI_Type_f2c(datatype: MPI_Fint) -> MPI_Datatype {
     crate::stub("MPI_Type_f2c")
-}
-
-pub unsafe fn MPI_Type_get_contents(
-    datatype: MPI_Datatype,
-    max_integers: c_int,
-    max_addresses: c_int,
-    max_datatypes: c_int,
-    array_of_integers: *mut c_int,
-    array_of_addresses: *mut MPI_Aint,
-    array_of_datatypes: *mut MPI_Datatype,
-) -> c_int {
-    crate::stub("MPI_Type_get_contents")
 }
 
 pub unsafe fn MPI_Type_struct(
@@ -617,14 +595,6 @@ pub fn RSMPI_ARGV_NULL_fn() -> *mut *mut c_char {
     crate::stub("RSMPI_ARGV_NULL_fn")
 }
 
-pub fn RSMPI_BOTTOM() -> *mut c_void {
-    crate::stub("RSMPI_BOTTOM")
-}
-
-pub fn RSMPI_BOTTOM_fn() -> *mut c_void {
-    crate::stub("RSMPI_BOTTOM_fn")
-}
-
 pub fn RSMPI_COMBINER_DARRAY() -> c_int {
     crate::stub("RSMPI_COMBINER_DARRAY")
 }
@@ -655,14 +625,6 @@ pub fn RSMPI_COMBINER_F90_REAL() -> c_int {
 
 pub fn RSMPI_COMBINER_F90_REAL_fn() -> c_int {
     crate::stub("RSMPI_COMBINER_F90_REAL_fn")
-}
-
-pub fn RSMPI_COMBINER_STRUCT() -> c_int {
-    crate::stub("RSMPI_COMBINER_STRUCT")
-}
-
-pub fn RSMPI_COMBINER_STRUCT_fn() -> c_int {
-    crate::stub("RSMPI_COMBINER_STRUCT_fn")
 }
 
 pub fn RSMPI_COMBINER_SUBARRAY() -> c_int {
