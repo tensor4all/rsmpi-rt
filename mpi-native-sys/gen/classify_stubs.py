@@ -3,8 +3,8 @@
 
 Library of gen/gen_stubs.py, which writes coverage.md; running this file prints the same text.
 
-The surface is every `ffi` name that the hand-written carried set (src/functions.rs,
-src/constants.rs) does not define; `gen/gen_stubs.py` imports `load_surface`/`classify` from
+The surface is every `ffi` name that the carried set does not define (src/functions.rs,
+src/constants.rs, and the accessors of the `const_table!` rows in src/consts.rs); `gen/gen_stubs.py` imports `load_surface`/`classify` from
 here and emits the `mechanical` bucket as `thunk!` lines. The last column of coverage.md says
 whether a name is generated or still a panic stub.
 
@@ -36,7 +36,8 @@ def rustfmt(src):
 
 
 # Hand-written `pub fn`s (of the files src/lib.rs glob-re-exports) that are not a `thunk!`,
-# a literal `resolve(.., "NAME")` or a `constant!`. gen/gen_carried.py fails on any other
+# a literal `resolve(.., "NAME")`, a `constant!` or an accessor of a `const_table!` row (src/consts.rs).
+# gen/gen_carried.py fails on any other
 # one, so a new hand-written function is classified on purpose. (Top-level `pub const` /
 # `pub static` items are `Rust` without being listed here.) The drift test in
 # src/capability/mod.rs derives each entry's expected backing from the function bodies.
@@ -330,6 +331,32 @@ def items(text):
     return out
 
 
+def table_accessors(src_dir):
+    """Every `(A, A_fn)` of the `[A, A_fn -> T]` rows of `const_table!` in `<src_dir>/consts.rs`.
+
+    The table is the text from the line `const_table! {` to the next line that is exactly `}`.
+    Exits when no row is found, or when the number of `cite:` entries differs from the number of
+    `[A, A_fn -> T]` plus `[explicit]` row headers (a row this parser cannot read is never skipped).
+    """
+    lines = (pathlib.Path(src_dir) / "consts.rs").read_text().split("\n")
+    try:
+        start = next(i for i, l in enumerate(lines) if l.startswith("const_table! {"))
+        end = next(i for i in range(start + 1, len(lines)) if lines[i] == "}")
+    except StopIteration:
+        sys.exit("classify_stubs.py: no `const_table! { ... }` block (closing `}` in column 0) in consts.rs")
+    table = "\n".join(lines[start + 1 : end])
+    rows = re.findall(r"^    \w+ ?: [^\n\[]+ \[\s*(\w+),\s*(\w+)\s*->\s*[\w:]+\s*\] \{$", table, re.M)
+    explicit = re.findall(r"^    \w+ ?: [^\n\[]+ \[explicit\] \{$", table, re.M)
+    cites = re.findall(r"^\s+cite:", table, re.M)
+    if not rows:
+        sys.exit("classify_stubs.py: no `[A, A_fn -> T]` row found in the `const_table!` of consts.rs")
+    if len(cites) != len(rows) + len(explicit):
+        sys.exit(f"classify_stubs.py: the `const_table!` of consts.rs has {len(cites)} `cite:` entries "
+                 f"but {len(rows)} `[A, A_fn -> T]` and {len(explicit)} `[explicit]` rows: "
+                 "a row has a form this parser cannot read")
+    return rows
+
+
 def load_surface(old):
     """Every `ffi` name outside the hand-written carried set: {name: (kind, args, ret)}."""
     old_items = {}
@@ -339,8 +366,10 @@ def load_surface(old):
     fn_src = (here / "functions.rs").read_text()
     carried |= set(re.findall(r"thunk!\((\w+)", fn_src))
     carried |= set(re.findall(r"pub unsafe fn (\w+)", fn_src))
+    for a, b in table_accessors(here):
+        carried |= {a, b}
     c_src = (here / "constants.rs").read_text()
-    for a, b in re.findall(r"constant!\(\s*(\w+),\s*(\w+),", c_src):
+    for a, b in re.findall(r"constant!\(\s*(\w+),\s*(\w+),", c_src):  # the aliases
         carried |= {a, b}
     carried |= set(re.findall(r"pub (?:unsafe )?fn (\w+)", c_src))
     return {n: v for n, v in old_items.items() if n not in carried}
