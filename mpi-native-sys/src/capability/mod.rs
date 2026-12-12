@@ -95,7 +95,9 @@ mod tests {
     //! set is the `pub use <module>::*;` lines of `lib.rs` (so a new re-exported file is read,
     //! not skipped), and the expected backing of every name comes from the source, not from the
     //! generator's tables (`RUST_ONLY`, `VIA`, `CONSTANT_FNS` in `gen/classify_stubs.py`):
-    //! a `thunk!`/literal `resolve` name is `Symbol(itself)`; `constant!` names and hand-written
+    //! a `thunk!`/literal `resolve` name is `Symbol(itself)`; `constant!` names (the aliases in
+    //! `constants.rs`), the accessors of the rows of `const_table!` in `consts.rs` (read from the
+    //! compiler-expanded `CONST_ROWS`, not parsed from the text a second time) and hand-written
     //! functions whose body reads `loaded_for(` are `Constant`; top-level `pub const` / `pub static`
     //! items and hand-written functions that call no carried name are `Rust`; a hand-written
     //! function that calls exactly one carried name takes that name's backing (`RSMPI_Wtime`
@@ -308,7 +310,7 @@ mod tests {
                 Backing::Symbol(Box::leak(s.clone().into_boxed_str())),
             );
         }
-        // `constant!` accessors and top-level `pub const` / `pub static` items.
+        // `constant!` aliases and top-level `pub const` / `pub static` items.
         let mut hand = BTreeSet::new();
         let mut bodies = BTreeMap::new();
         for text in texts.values() {
@@ -351,6 +353,12 @@ mod tests {
                         bodies.insert(n.to_string(), after_kw[n.len()..end].to_string());
                     }
                 }
+            }
+        }
+        // The accessors of the table's rows, from the macro's own expansion.
+        for (_, accessors, _) in crate::consts::CONST_ROWS {
+            for name in *accessors {
+                put(&mut expected, name, Backing::Constant);
             }
         }
         let known = expected.clone();
@@ -402,6 +410,112 @@ mod tests {
                 "{name}: CARRIED says {backing:?}, the sources say {:?} \
                  (rerun gen/gen_stubs.py, see docs/codegen.md)",
                 expected[*name]
+            );
+        }
+    }
+
+    /// The names in the first column of the main table of `gen/coverage.md`, with its last
+    /// column (`generated` or `stub`).
+    fn coverage_rows() -> Vec<(String, String)> {
+        let path = format!("{}/gen/coverage.md", env!("CARGO_MANIFEST_DIR"));
+        let text =
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
+        text.lines()
+            .filter_map(|l| {
+                let cells: Vec<&str> = l
+                    .trim()
+                    .trim_matches('|')
+                    .split('|')
+                    .map(str::trim)
+                    .collect();
+                let last = *cells.last()?;
+                (l.starts_with('|') && cells.len() == 5 && matches!(last, "generated" | "stub"))
+                    .then(|| (cells[0].to_string(), last.to_string()))
+            })
+            .collect()
+    }
+
+    /// `gen/coverage.md` lists exactly the names that are not carried: its `stub` rows are
+    /// `STUBS`, its `generated` rows are the `thunk!` names of `generated_thunks.rs`, and no
+    /// accessor of the table (or alias) is in it. `gen/gen_stubs.py` writes the file, but no CI
+    /// job runs it (it needs `mpi-rt-sys`), so this is the check that the file cannot diverge.
+    #[test]
+    fn coverage_md_matches_the_stubs_and_the_table() {
+        let rows = coverage_rows();
+        // Fail closed: a changed layout of the file must not make the test vacuous.
+        assert!(
+            !rows.is_empty(),
+            "no row of the main table of gen/coverage.md was parsed"
+        );
+        let diff = |a: &BTreeSet<String>, b: &BTreeSet<String>| {
+            a.difference(b).cloned().collect::<Vec<_>>()
+        };
+        let with = |kind: &str| -> BTreeSet<String> {
+            rows.iter()
+                .filter(|(_, k)| k == kind)
+                .map(|(n, _)| n.clone())
+                .collect()
+        };
+        let (md_stubs, md_generated) = (with("stub"), with("generated"));
+        let stubs = set(STUBS.to_vec());
+        assert!(
+            md_stubs == stubs,
+            "the `stub` rows of coverage.md and STUBS disagree (rerun gen/gen_stubs.py, see \
+             docs/codegen.md): in coverage.md only: {:?}; in STUBS only: {:?}",
+            diff(&md_stubs, &stubs),
+            diff(&stubs, &md_stubs)
+        );
+        let thunks = collapse(&read("generated_thunks.rs"));
+        let generated = set(after(&thunks, "thunk!("));
+        assert!(
+            md_generated == generated,
+            "the `generated` rows of coverage.md and generated_thunks.rs disagree (rerun \
+             gen/gen_stubs.py, see docs/codegen.md): in coverage.md only: {:?}; in \
+             generated_thunks.rs only: {:?}",
+            diff(&md_generated, &generated),
+            diff(&generated, &md_generated)
+        );
+
+        let listed: BTreeSet<String> = rows.iter().map(|(n, _)| n.clone()).collect();
+        let mut carried_constants: BTreeSet<String> = crate::consts::CONST_ROWS
+            .iter()
+            .flat_map(|(_, accessors, _)| accessors.iter().map(|a| a.to_string()))
+            .collect();
+        let constants = collapse(&strip_blocks(&read("constants.rs")));
+        for rest in rests(&constants, "constant!(") {
+            let first = ident(rest);
+            let second = ident(rest[first.len()..].strip_prefix(", ").unwrap_or(""));
+            carried_constants.extend([first.to_string(), second.to_string()]);
+        }
+        assert!(
+            carried_constants.len() > 2,
+            "no carried constant was read from the table"
+        );
+        let both: Vec<_> = listed.intersection(&carried_constants).collect();
+        assert!(
+            both.is_empty(),
+            "carried constants are listed in coverage.md (rerun gen/gen_stubs.py, see \
+             docs/codegen.md): {both:?}"
+        );
+    }
+
+    /// Every row names its sources for all three families, in the format
+    /// `MPICH: <text>; Open MPI: <text>; standard ABI: <text>`.
+    #[test]
+    fn every_const_row_cites_all_three_families() {
+        assert!(!crate::consts::CONST_ROWS.is_empty(), "no rows");
+        for (field, _, cite) in crate::consts::CONST_ROWS {
+            let ok = (|| {
+                let after_mpich = cite.strip_prefix("MPICH: ")?;
+                let (mpich, rest) = after_mpich.split_once("; Open MPI: ")?;
+                let (ompi, abi) = rest.split_once("; standard ABI: ")?;
+                Some([mpich, ompi, abi].iter().all(|t| !t.trim().is_empty()))
+            })();
+            assert_eq!(
+                ok,
+                Some(true),
+                "the cite of `{field}` does not name MPICH, Open MPI and the standard ABI, each \
+                 with a source, in that order: {cite:?}"
             );
         }
     }

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Internal refactor, no behaviour change: the predefined constants of `mpi-native-sys` are one row each in the new
+`const_table!` of `consts.rs` (the `Consts` field, the three per-family values, the accessor pair and the sources
+of the values), which generates the struct, `Consts::for_family` and the `RSMPI_*` accessors that `constants.rs`
+re-exports. No accessor, value or public path changes. The generators read the table, and `gen/coverage.md` is
+checked against it and the stub list by a unit test (`cargo test -p mpi-native-sys capability`).
+
 A carried call made while no MPI library can be loaded now raises `UnsupportedMpiCall` with the new
 `UnsupportedReason::NotLoaded` and its own name, counted by `stub_hits()`, instead of a plain `String` panic that
 `stub_hits()` did not count. Every carried `thunk!` function, `constant!` accessor, hand-written function and pointer

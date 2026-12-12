@@ -1,17 +1,12 @@
 //! Per-family predefined constants (docs/design/mpi-native-abi.md §2 and §4).
 //!
 //! MPICH ABI and standard ABI: integer literals from the family's `mpi.h`. Open MPI: the
-//! **addresses** of exported `ompi_*` data symbols, read once. Sources, one per family:
-//! MPICH `pmodels/mpich` `src/include/mpi.h.in` at v5.0.2 (error classes also checked at
-//! v4.2.3: identical); Intel MPI 2021.19 headers; Open MPI v4.1.6 `ompi/include/mpi.h.in` and
-//! binary; standard ABI `mpi-forum/mpi-abi-stubs` `d224b2bf` `mpi.h`.
+//! **addresses** of exported `ompi_*` data symbols, read once. Each row of the table names its
+//! sources, one per family (the `cite:` entry, shown as `Sources:` in the rustdoc of the field).
 //!
 //! The pointer sentinels `MPI_IN_PLACE`, `MPI_UNWEIGHTED` and `MPI_WEIGHTS_EMPTY` are the family's
-//! own values too: MPICH 4.3.2 `src/include/mpi.h.in` (`(void *) -1`; `extern int * const`
-//! variables, whose **contents** are read, see [`Consts::unweighted`]), Open MPI 5.0.10
-//! `ompi/include/mpi.h.in` (`1`, `2`, `3`) and the standard ABI header (`1`, `10`, `11`).
-//! `MPI_STATUS_IGNORE` is the neutral null for callers; `status_ignore` is the value the thunks
-//! substitute.
+//! own values too. `MPI_STATUS_IGNORE` is the neutral null for callers; `status_ignore` is the
+//! value the thunks substitute.
 //!
 //! MPICH's `configure` writes the size of many datatypes into the handle (`0x4c00<size><index>`),
 //! and `MPI_DATATYPE_NULL` when the size is 0 or unknown (`PAC_SET_MPI_TYPE` in
@@ -43,72 +38,357 @@ use std::os::raw::c_int;
 
 use crate::detect::Family;
 
-/// The constants the carried function set and rsmpi-rt's communicator path read.
-#[derive(Clone, Debug)]
-pub struct Consts {
-    pub comm_world: usize,
-    pub comm_self: usize,
-    pub comm_null: usize,
-    pub datatype_null: usize,
-    pub info_null: usize,
-    pub message_null: usize,
-    pub message_no_proc: usize,
-    pub request_null: usize,
-    pub group_null: usize,
-    pub group_empty: usize,
-    pub errors_are_fatal: usize,
-    pub errors_return: usize,
+/// Emits one accessor pair for a row, through `constants::constant!`; an `[explicit]` row emits
+/// nothing (its accessor is hand-written in `constants.rs`, or it has none).
+macro_rules! const_accessor {
+    ($field:ident; explicit) => {};
+    ($field:ident; $plain:ident, $fnname:ident -> $ty:ty) => {
+        crate::constants::constant!($plain, $fnname, $ty, $field);
+    };
+}
+
+/// The accessor names of a row, for `CONST_ROWS`.
+#[cfg(test)]
+macro_rules! const_names {
+    (explicit) => {
+        &[]
+    };
+    ($plain:ident, $fnname:ident -> $ty:ty) => {
+        &[stringify!($plain), stringify!($fnname)]
+    };
+}
+
+/// The citations shared by groups of rows: one text per group, each in the format `MPICH: …;
+/// Open MPI: …; standard ABI: …`. A row-specific citation is a string literal in the row.
+macro_rules! sources {
+    (headers) => {
+        "MPICH: `pmodels/mpich` `src/include/mpi.h.in` at v5.0.2; Intel MPI 2021.19 headers; \
+         Open MPI: v4.1.6 `ompi/include/mpi.h.in` and binary; \
+         standard ABI: `mpi-forum/mpi-abi-stubs` `d224b2bf` `mpi.h`"
+    };
+    (error_classes) => {
+        concat!(
+            sources!(headers),
+            "; MPICH error classes also checked at `v4.2.3`: identical"
+        )
+    };
+    (mpi_io) => {
+        "MPICH: ROMIO `src/mpi/romio/include/mpio.h.in` at tag `v4.3.2` (`pmodels/mpich`, \
+         L85-L107): literals, not configure-dependent; \
+         Open MPI: `open-mpi/ompi` tag `v5.0.10`, `ompi/include/mpi.h.in` (L588-L602): literals, \
+         the same as MPICH's ROMIO; \
+         standard ABI: `mpi-forum/mpi-abi-stubs` `d224b2bf` `mpi.h` (L302-L310, L407-L413); the \
+         same values as `src/binding/abi/mpi_abi.h` at MPICH tag `v5.0.0`"
+    };
+    (pointer_sentinels) => {
+        "MPICH: 4.3.2 `src/include/mpi.h.in` (`(void *) -1`; `extern int * const` variables, \
+         whose **contents** are read, see [`Consts::unweighted`]); \
+         Open MPI: 5.0.10 `ompi/include/mpi.h.in` (`1`, `2`, `3`); \
+         standard ABI: the standard ABI header (`1`, `10`, `11`)"
+    };
+    (status_layout) => {
+        "MPICH: `v4.3.2` `src/include/mpi.h.in` L378-384 (`v4.2.0` L425-431 agrees); \
+         Open MPI: `v5.0.10` `ompi/include/mpi.h.in` L455-467 (`v4.1.6` L441-453 agrees); \
+         standard ABI: Header only, no lane. `mpi-forum/mpi-abi-stubs` `d224b2bf` `mpi.h` L40-45"
+    };
+}
+
+/// The constant table: one row per constant. A row names the `Consts` field and its type, the
+/// accessor pair `RSMPI_X`/`RSMPI_X_fn` with the accessor's type (or `[explicit]`: the accessor is
+/// hand-written in `constants.rs`, or there is none), the value in each family, and the sources
+/// of those values. The macro emits `Consts`, `Consts::for_family` (the three arms), the
+/// accessors (`accessors`, re-exported by `constants.rs`) and, for tests, `CONST_ROWS`.
+///
+/// Rows are in the order of the `Consts` fields: `for_family` evaluates the fields in this order,
+/// so the Open MPI `addr` calls, and the symbol the loader reports first when one is missing,
+/// follow it. `addr` is the identifier the rows use for the symbol resolver.
+macro_rules! const_table {
+    ($addr:ident; $(
+        $(#[doc = $doc:literal])*
+        $field:ident : $fty:ty [ $($acc:tt)* ] {
+            mpich: $mpich:expr, ompi: $ompi:expr, abi: $abi:expr, cite: $cite:expr $(,)?
+        }
+    )*) => {
+        /// The constants the carried function set and rsmpi-rt's communicator path read.
+        #[derive(Clone, Debug)]
+        pub struct Consts {
+            $(
+                $(#[doc = $doc])*
+                #[doc = ""]
+                #[doc = concat!("Sources: ", $cite, ".")]
+                pub $field: $fty,
+            )*
+        }
+
+        impl Consts {
+            /// The table of `family`. `addr` resolves an exported data symbol to its address; it
+            /// is called only for [`Family::OpenMpi`].
+            pub fn for_family(family: Family, mut $addr: impl FnMut(&str) -> usize) -> Consts {
+                match family {
+                    Family::Mpich => Consts { $( $field: $mpich, )* },
+                    Family::StandardAbi => Consts { $( $field: $abi, )* },
+                    Family::OpenMpi => Consts { $( $field: $ompi, )* },
+                }
+            }
+        }
+
+        /// The accessors of the rows, re-exported by `constants.rs`.
+        pub(crate) mod accessors {
+            // The glob gives the rows' `c_int`; a named import would change how rustdoc spells it
+            // in the signature of the accessors (the public API dump is identical with the glob).
+            #[allow(unused_imports)]
+            use super::*;
+
+            #[allow(unused_imports)]
+            use crate::{loader::loaded_for, types::*};
+
+            $( const_accessor!($field; $($acc)*); )*
+        }
+
+        /// `(field, accessor names, sources)` of every row.
+        #[cfg(test)]
+        pub(crate) const CONST_ROWS: &[(&str, &[&str], &str)] = &[
+            $( (stringify!($field), const_names!($($acc)*), $cite), )*
+        ];
+    };
+}
+
+const_table! { addr;
+    comm_world: usize [RSMPI_COMM_WORLD, RSMPI_COMM_WORLD_fn -> MPI_Comm] {
+        mpich: 0x4400_0000, ompi: addr("ompi_mpi_comm_world"), abi: 0x101,
+        cite: sources!(headers),
+    }
+    comm_self: usize [RSMPI_COMM_SELF, RSMPI_COMM_SELF_fn -> MPI_Comm] {
+        mpich: 0x4400_0001, ompi: addr("ompi_mpi_comm_self"), abi: 0x102,
+        cite: sources!(headers),
+    }
+    comm_null: usize [RSMPI_COMM_NULL, RSMPI_COMM_NULL_fn -> MPI_Comm] {
+        mpich: 0x0400_0000, ompi: addr("ompi_mpi_comm_null"), abi: 0x100,
+        cite: sources!(headers),
+    }
+    datatype_null: usize [RSMPI_DATATYPE_NULL, RSMPI_DATATYPE_NULL_fn -> MPI_Datatype] {
+        mpich: 0x0c00_0000, ompi: addr("ompi_mpi_datatype_null"), abi: 0x200,
+        cite: sources!(headers),
+    }
+    info_null: usize [RSMPI_INFO_NULL, RSMPI_INFO_NULL_fn -> MPI_Info] {
+        mpich: 0x1c00_0000, ompi: addr("ompi_mpi_info_null"), abi: 0x130,
+        cite: sources!(headers),
+    }
+    message_null: usize [RSMPI_MESSAGE_NULL, RSMPI_MESSAGE_NULL_fn -> MPI_Message] {
+        mpich: 0x2c00_0000, ompi: addr("ompi_message_null"), abi: 0x128,
+        cite: sources!(headers),
+    }
+    message_no_proc: usize [RSMPI_MESSAGE_NO_PROC, RSMPI_MESSAGE_NO_PROC_fn -> MPI_Message] {
+        mpich: 0x6c00_0000, ompi: addr("ompi_message_no_proc"), abi: 0x129,
+        cite: sources!(headers),
+    }
+    request_null: usize [RSMPI_REQUEST_NULL, RSMPI_REQUEST_NULL_fn -> MPI_Request] {
+        mpich: 0x2c00_0000, ompi: addr("ompi_request_null"), abi: 0x180,
+        cite: sources!(headers),
+    }
+    group_null: usize [RSMPI_GROUP_NULL, RSMPI_GROUP_NULL_fn -> MPI_Group] {
+        mpich: 0x0800_0000, ompi: addr("ompi_mpi_group_null"), abi: 0x108,
+        cite: sources!(headers),
+    }
+    group_empty: usize [RSMPI_GROUP_EMPTY, RSMPI_GROUP_EMPTY_fn -> MPI_Group] {
+        mpich: 0x4800_0000, ompi: addr("ompi_mpi_group_empty"), abi: 0x109,
+        cite: sources!(headers),
+    }
+    errors_are_fatal: usize [RSMPI_ERRORS_ARE_FATAL, RSMPI_ERRORS_ARE_FATAL_fn -> MPI_Errhandler] {
+        mpich: 0x5400_0000, ompi: addr("ompi_mpi_errors_are_fatal"), abi: 0x141,
+        cite: sources!(headers),
+    }
+    errors_return: usize [RSMPI_ERRORS_RETURN, RSMPI_ERRORS_RETURN_fn -> MPI_Errhandler] {
+        mpich: 0x5400_0001, ompi: addr("ompi_mpi_errors_return"), abi: 0x143,
+        cite: sources!(headers),
+    }
     /// `MPI_FILE_NULL`. `MPI_File` is a pointer in every family: MPICH and the standard ABI use a
     /// literal (0 and 0x118), Open MPI the address of `ompi_mpi_file_null`.
-    pub file_null: usize,
+    file_null: usize [RSMPI_FILE_NULL, RSMPI_FILE_NULL_fn -> MPI_File] {
+        // ROMIO's `MPI_FILE_NULL` is `((MPI_File)0)`.
+        mpich: 0,
+        // `MPI_FILE_NULL` is `&ompi_mpi_file_null`, defined unconditionally in
+        // `ompi/file/file.c` (tags `v4.1.6` L48 and `v5.0.10` L50), so the eager lookup
+        // is safe.
+        ompi: addr("ompi_mpi_file_null"),
+        // `((MPI_File)0x00000118)` in `mpi-forum/mpi-abi-stubs` `d224b2bf` `mpi.h` (L77).
+        abi: 0x118,
+        cite: "MPICH: ROMIO `src/mpi/romio/include/mpio.h.in` at tag `v4.3.2` (`pmodels/mpich`, \
+               L85-L107): literals, not configure-dependent. `MPI_FILE_NULL` is `((MPI_File)0)` \
+               there (L101); Open MPI: \
+               `MPI_FILE_NULL` is `&ompi_mpi_file_null`, defined unconditionally in \
+               `ompi/file/file.c` (tags `v4.1.6` L48 and `v5.0.10` L50), so the eager lookup \
+               is safe; standard ABI: `((MPI_File)0x00000118)` in `mpi-forum/mpi-abi-stubs` \
+               `d224b2bf` `mpi.h` (L77)",
+    }
     /// `MPI_STATUS_IGNORE` and `MPI_STATUSES_IGNORE` as the family's C library expects them
     /// (address value): both sentinels have one value in every family, so one field serves both.
     /// MPICH `v4.3.2` `mpi.h.in` L546-547 (`(MPI_Status *)1` twice), Open MPI `v5.0.10` `mpi.h.in`
     /// L934-935 (null twice), standard ABI `d224b2bf` `mpi.h` L280-281 (null twice).
-    pub status_ignore: usize,
+    status_ignore: usize [explicit] {
+        // `(MPI_Status *)1`: MPICH `v4.3.2` `src/include/mpi.h.in` L546-547.
+        mpich: 1,
+        // `((MPI_Status *) 0)`: Open MPI `v5.0.10` `ompi/include/mpi.h.in` L934-935.
+        ompi: 0,
+        // `((MPI_Status*)0)`: header only, no lane. `mpi-forum/mpi-abi-stubs` `d224b2bf` `mpi.h`
+        // L280-281.
+        abi: 0,
+        cite: "MPICH: `(MPI_Status *)1`: MPICH `v4.3.2` `src/include/mpi.h.in` L546-547; Open MPI: \
+               `((MPI_Status *) 0)`: Open MPI `v5.0.10` `ompi/include/mpi.h.in` L934-935; \
+               standard ABI: \
+               `((MPI_Status*)0)`: header only, no lane. `mpi-forum/mpi-abi-stubs` `d224b2bf` \
+               `mpi.h` L280-281",
+    }
     /// `MPI_IN_PLACE` as the family's C library expects it (pointer value).
-    pub in_place: usize,
+    in_place: usize [explicit] {
+        mpich: usize::MAX, ompi: 1, abi: 1,
+        cite: sources!(pointer_sentinels),
+    }
     /// `MPI_UNWEIGHTED` (pointer value). MPICH exports it as an `int * const` variable, so
     /// [`Consts::for_family`] leaves it 0 for MPICH and the loader fills in the variable's
     /// contents (`Consts::resolve_variable_contents`).
-    pub unweighted: usize,
+    unweighted: usize [explicit] {
+        mpich: 0, ompi: 2, abi: 10,
+        cite: sources!(pointer_sentinels),
+    }
     /// `MPI_WEIGHTS_EMPTY` (pointer value; see [`Consts::unweighted`]).
-    pub weights_empty: usize,
-    pub any_source: c_int,
-    pub any_tag: c_int,
-    pub proc_null: c_int,
+    weights_empty: usize [explicit] {
+        mpich: 0, ompi: 3, abi: 11,
+        cite: sources!(pointer_sentinels),
+    }
+    any_source: c_int [RSMPI_ANY_SOURCE, RSMPI_ANY_SOURCE_fn -> c_int] {
+        mpich: -2, ompi: -1, abi: -1,
+        cite: sources!(headers),
+    }
+    any_tag: c_int [RSMPI_ANY_TAG, RSMPI_ANY_TAG_fn -> c_int] {
+        mpich: -1, ompi: -1, abi: -2,
+        cite: sources!(headers),
+    }
+    proc_null: c_int [RSMPI_PROC_NULL, RSMPI_PROC_NULL_fn -> c_int] {
+        mpich: -1, ompi: -2, abi: -3,
+        cite: sources!(headers),
+    }
     /// `MPI_ROOT`: the `root` argument of the process that sends in an inter-communicator
     /// collective (MPI-4.1 section 6.2.3). MPICH `v4.3.2` `src/include/mpi.h.in` L537
     /// `#define MPI_ROOT (-3)`; Open MPI `v5.0.10` `ompi/include/mpi.h.in` L536
     /// `#define MPI_ROOT -4`; standard ABI `d224b2bf` `mpi.h` L327 `MPI_ROOT = -4`. All three
     /// are integer literals, no family defines it as an expression.
-    pub root: c_int,
-    pub undefined: c_int,
-    pub thread_single: c_int,
-    pub thread_funneled: c_int,
-    pub thread_serialized: c_int,
-    pub thread_multiple: c_int,
-    pub tag_ub: c_int,
-    pub appnum: c_int,
-    pub universe_size: c_int,
+    root: c_int [RSMPI_ROOT, RSMPI_ROOT_fn -> c_int] {
+        // MPICH `v4.3.2` `mpi.h.in` L537: `MPI_ROOT (-3)`.
+        mpich: -3,
+        // Open MPI `v5.0.10` `ompi/include/mpi.h.in` L536: `MPI_ROOT -4`.
+        ompi: -4,
+        // Standard ABI `d224b2bf` `mpi.h` L327: `MPI_ROOT = -4`.
+        abi: -4,
+        cite: "MPICH: `v4.3.2` `src/include/mpi.h.in` L537 `#define MPI_ROOT (-3)`; Open MPI: \
+               `v5.0.10` `ompi/include/mpi.h.in` L536 `#define MPI_ROOT -4`; standard ABI: \
+               `d224b2bf` `mpi.h` L327 `MPI_ROOT = -4`",
+    }
+    undefined: c_int [RSMPI_UNDEFINED, RSMPI_UNDEFINED_fn -> c_int] {
+        mpich: -32766, ompi: -32766, abi: -32766,
+        cite: sources!(headers),
+    }
+    thread_single: c_int [RSMPI_THREAD_SINGLE, RSMPI_THREAD_SINGLE_fn -> c_int] {
+        mpich: 0, ompi: 0, abi: 0,
+        cite: sources!(headers),
+    }
+    thread_funneled: c_int [RSMPI_THREAD_FUNNELED, RSMPI_THREAD_FUNNELED_fn -> c_int] {
+        mpich: 1, ompi: 1, abi: 1024,
+        cite: sources!(headers),
+    }
+    thread_serialized: c_int [RSMPI_THREAD_SERIALIZED, RSMPI_THREAD_SERIALIZED_fn -> c_int] {
+        mpich: 2, ompi: 2, abi: 2048,
+        cite: sources!(headers),
+    }
+    thread_multiple: c_int [RSMPI_THREAD_MULTIPLE, RSMPI_THREAD_MULTIPLE_fn -> c_int] {
+        mpich: 3, ompi: 3, abi: 4096,
+        cite: sources!(headers),
+    }
+    tag_ub: c_int [RSMPI_TAG_UB, RSMPI_TAG_UB_fn -> c_int] {
+        mpich: 0x6440_0001,
+        // Attribute keys are the enum order of `mpi.h.in`: TAG_UB, HOST, IO,
+        // WTIME_IS_GLOBAL, APPNUM, LASTUSEDCODE, UNIVERSE_SIZE.
+        ompi: 0,
+        abi: 501,
+        cite: sources!(headers),
+    }
+    appnum: c_int [RSMPI_APPNUM, RSMPI_APPNUM_fn -> c_int] {
+        mpich: 0x6440_000d, ompi: 4, abi: 505,
+        cite: sources!(headers),
+    }
+    universe_size: c_int [RSMPI_UNIVERSE_SIZE, RSMPI_UNIVERSE_SIZE_fn -> c_int] {
+        mpich: 0x6440_0009, ompi: 6, abi: 507,
+        cite: sources!(headers),
+    }
     // File access modes and `MPI_SEEK_*` (MPI-IO).
-    pub mode_create: c_int,
-    pub mode_rdonly: c_int,
-    pub mode_rdwr: c_int,
-    pub mode_excl: c_int,
-    pub mode_delete_on_close: c_int,
-    pub mode_append: c_int,
-    pub seek_set: c_int,
-    pub seek_cur: c_int,
-    pub seek_end: c_int,
-    pub ident: c_int,
-    pub congruent: c_int,
-    pub similar: c_int,
-    pub unequal: c_int,
-    pub cart: c_int,
-    pub graph: c_int,
-    pub dist_graph: c_int,
-    pub comm_type_shared: c_int,
+    mode_create: c_int [RSMPI_MODE_CREATE, RSMPI_MODE_CREATE_fn -> c_int] {
+        mpich: 1, ompi: 1, abi: 2,
+        cite: sources!(mpi_io),
+    }
+    mode_rdonly: c_int [RSMPI_MODE_RDONLY, RSMPI_MODE_RDONLY_fn -> c_int] {
+        mpich: 2, ompi: 2, abi: 16,
+        cite: sources!(mpi_io),
+    }
+    mode_rdwr: c_int [RSMPI_MODE_RDWR, RSMPI_MODE_RDWR_fn -> c_int] {
+        mpich: 8, ompi: 8, abi: 32,
+        cite: sources!(mpi_io),
+    }
+    mode_excl: c_int [RSMPI_MODE_EXCL, RSMPI_MODE_EXCL_fn -> c_int] {
+        mpich: 64, ompi: 64, abi: 8,
+        cite: sources!(mpi_io),
+    }
+    mode_delete_on_close: c_int [RSMPI_MODE_DELETE_ON_CLOSE, RSMPI_MODE_DELETE_ON_CLOSE_fn -> c_int] {
+        mpich: 16, ompi: 16, abi: 4,
+        cite: sources!(mpi_io),
+    }
+    mode_append: c_int [RSMPI_MODE_APPEND, RSMPI_MODE_APPEND_fn -> c_int] {
+        mpich: 128, ompi: 128, abi: 1,
+        cite: sources!(mpi_io),
+    }
+    seek_set: c_int [RSMPI_SEEK_SET, RSMPI_SEEK_SET_fn -> c_int] {
+        mpich: 600, ompi: 600, abi: 403,
+        cite: sources!(mpi_io),
+    }
+    seek_cur: c_int [RSMPI_SEEK_CUR, RSMPI_SEEK_CUR_fn -> c_int] {
+        mpich: 602, ompi: 602, abi: 401,
+        cite: sources!(mpi_io),
+    }
+    seek_end: c_int [RSMPI_SEEK_END, RSMPI_SEEK_END_fn -> c_int] {
+        mpich: 604, ompi: 604, abi: 402,
+        cite: sources!(mpi_io),
+    }
+    ident: c_int [RSMPI_IDENT, RSMPI_IDENT_fn -> c_int] {
+        mpich: 0, ompi: 0, abi: 201,
+        cite: sources!(headers),
+    }
+    congruent: c_int [RSMPI_CONGRUENT, RSMPI_CONGRUENT_fn -> c_int] {
+        mpich: 1, ompi: 1, abi: 202,
+        cite: sources!(headers),
+    }
+    similar: c_int [RSMPI_SIMILAR, RSMPI_SIMILAR_fn -> c_int] {
+        mpich: 2, ompi: 2, abi: 203,
+        cite: sources!(headers),
+    }
+    unequal: c_int [RSMPI_UNEQUAL, RSMPI_UNEQUAL_fn -> c_int] {
+        mpich: 3, ompi: 3, abi: 204,
+        cite: sources!(headers),
+    }
+    cart: c_int [RSMPI_CART, RSMPI_CART_fn -> c_int] {
+        mpich: 2, ompi: 1, abi: 211,
+        cite: sources!(headers),
+    }
+    graph: c_int [RSMPI_GRAPH, RSMPI_GRAPH_fn -> c_int] {
+        mpich: 1, ompi: 2, abi: 212,
+        cite: sources!(headers),
+    }
+    dist_graph: c_int [RSMPI_DIST_GRAPH, RSMPI_DIST_GRAPH_fn -> c_int] {
+        mpich: 3, ompi: 3, abi: 213,
+        cite: sources!(headers),
+    }
+    comm_type_shared: c_int [RSMPI_COMM_TYPE_SHARED, RSMPI_COMM_TYPE_SHARED_fn -> c_int] {
+        mpich: 1, ompi: 0, abi: 221,
+        cite: sources!(headers),
+    }
     /// `MPI_BSEND_OVERHEAD`: the bytes a buffered send adds to its message in the attached buffer
     /// (MPI-4.1 section 3.6.1). MPICH `v4.3.2` `src/include/mpi.h.in` L523 defines it as
     /// `@BSEND_OVERHEAD@`, filled in by `configure.ac` L3733-L3761 with
@@ -117,161 +397,607 @@ pub struct Consts {
     /// `v5.0.10` `ompi/include/mpi.h.in` L555 is the literal 128 (`size of bsend header + ptr`);
     /// standard ABI `d224b2bf` `mpi.h` L297 is the literal 512. A value larger than the library's
     /// own is safe for a caller (it only attaches more bytes), a smaller one is not.
-    pub bsend_overhead: c_int,
-    pub max_processor_name: c_int,
-    pub max_library_version_string: c_int,
+    bsend_overhead: c_int [RSMPI_BSEND_OVERHEAD, RSMPI_BSEND_OVERHEAD_fn -> c_int] {
+        // MPICH `v4.3.2` `mpi.h.in` L523 `@BSEND_OVERHEAD@` (`sizeof(MPII_Bsend_data_t)`, a
+        // build-time value; see the field doc), 96 per `d224b2bf` `mpi.h` L297.
+        mpich: 96,
+        // Open MPI `v5.0.10` `ompi/include/mpi.h.in` L555: the literal 128.
+        ompi: 128,
+        // Standard ABI `d224b2bf` `mpi.h` L297: the literal 512.
+        abi: 512,
+        cite: "MPICH: `v4.3.2` `src/include/mpi.h.in` L523 defines it as `@BSEND_OVERHEAD@`, \
+               filled in by `configure.ac` L3733-L3761 with `sizeof(MPII_Bsend_data_t)`, so it \
+               is a build-time value of the library: the table carries 96, the value the \
+               standard ABI header's comment names for MPICH (`mpi.h` L297); Open MPI: \
+               `v5.0.10` `ompi/include/mpi.h.in` L555 is the literal 128 (`size of bsend \
+               header + ptr`); standard ABI: `d224b2bf` `mpi.h` L297 is the literal 512",
+    }
+    max_processor_name: c_int [RSMPI_MAX_PROCESSOR_NAME, RSMPI_MAX_PROCESSOR_NAME_fn -> c_int] {
+        mpich: 128, ompi: 256, abi: 256,
+        cite: sources!(headers),
+    }
+    max_library_version_string: c_int [RSMPI_MAX_LIBRARY_VERSION_STRING, RSMPI_MAX_LIBRARY_VERSION_STRING_fn -> c_int] {
+        mpich: 8192, ompi: 256, abi: 8192,
+        cite: sources!(headers),
+    }
     // Error classes (predefined, not the MPI-4 additions), predefined attribute keys, the type
     // classes of `MPI_Type_match_size` and `MPI_COMBINER_NAMED`.
-    pub err_access: c_int,
-    pub err_amode: c_int,
-    pub err_arg: c_int,
-    pub err_assert: c_int,
-    pub err_bad_file: c_int,
-    pub err_base: c_int,
-    pub err_buffer: c_int,
-    pub err_comm: c_int,
-    pub err_conversion: c_int,
-    pub err_count: c_int,
-    pub err_dims: c_int,
-    pub err_disp: c_int,
-    pub err_dup_datarep: c_int,
-    pub err_file: c_int,
-    pub err_file_exists: c_int,
-    pub err_file_in_use: c_int,
-    pub err_group: c_int,
-    pub err_info: c_int,
-    pub err_info_key: c_int,
-    pub err_info_nokey: c_int,
-    pub err_info_value: c_int,
-    pub err_intern: c_int,
-    pub err_in_status: c_int,
-    pub err_io: c_int,
-    pub err_keyval: c_int,
-    pub err_lastcode: c_int,
-    pub err_locktype: c_int,
-    pub err_name: c_int,
-    pub err_not_same: c_int,
-    pub err_no_mem: c_int,
-    pub err_no_space: c_int,
-    pub err_no_such_file: c_int,
-    pub err_op: c_int,
-    pub err_other: c_int,
-    pub err_pending: c_int,
-    pub err_port: c_int,
-    pub err_quota: c_int,
-    pub err_rank: c_int,
-    pub err_read_only: c_int,
-    pub err_request: c_int,
-    pub err_rma_attach: c_int,
-    pub err_rma_conflict: c_int,
-    pub err_rma_flavor: c_int,
-    pub err_rma_range: c_int,
-    pub err_rma_shared: c_int,
-    pub err_rma_sync: c_int,
-    pub err_root: c_int,
-    pub err_service: c_int,
-    pub err_size: c_int,
-    pub err_spawn: c_int,
-    pub err_tag: c_int,
-    pub err_topology: c_int,
-    pub err_truncate: c_int,
-    pub err_type: c_int,
-    pub err_unknown: c_int,
-    pub err_unsupported_datarep: c_int,
-    pub err_unsupported_operation: c_int,
-    pub err_win: c_int,
-    pub host: c_int,
-    pub io: c_int,
-    pub wtime_is_global: c_int,
-    pub lastusedcode: c_int,
-    pub typeclass_integer: c_int,
-    pub typeclass_real: c_int,
-    pub typeclass_complex: c_int,
-    pub combiner_named: c_int,
-    pub byte: usize,
-    pub int8_t: usize,
-    pub int16_t: usize,
-    pub int32_t: usize,
-    pub int64_t: usize,
-    pub uint8_t: usize,
-    pub uint16_t: usize,
-    pub uint32_t: usize,
-    pub uint64_t: usize,
-    pub float: usize,
-    pub double: usize,
-    pub c_bool: usize,
-    pub op_min: usize,
-    pub op_max: usize,
-    pub op_sum: usize,
+    err_access: c_int [RSMPI_ERR_ACCESS, RSMPI_ERR_ACCESS_fn -> c_int] {
+        mpich: 20, ompi: 20, abi: 20,
+        cite: sources!(error_classes),
+    }
+    err_amode: c_int [RSMPI_ERR_AMODE, RSMPI_ERR_AMODE_fn -> c_int] {
+        mpich: 21, ompi: 21, abi: 21,
+        cite: sources!(error_classes),
+    }
+    err_arg: c_int [RSMPI_ERR_ARG, RSMPI_ERR_ARG_fn -> c_int] {
+        mpich: 12, ompi: 13, abi: 13,
+        cite: sources!(error_classes),
+    }
+    err_assert: c_int [RSMPI_ERR_ASSERT, RSMPI_ERR_ASSERT_fn -> c_int] {
+        mpich: 53, ompi: 22, abi: 22,
+        cite: sources!(error_classes),
+    }
+    err_bad_file: c_int [RSMPI_ERR_BAD_FILE, RSMPI_ERR_BAD_FILE_fn -> c_int] {
+        mpich: 22, ompi: 23, abi: 23,
+        cite: sources!(error_classes),
+    }
+    err_base: c_int [RSMPI_ERR_BASE, RSMPI_ERR_BASE_fn -> c_int] {
+        mpich: 46, ompi: 24, abi: 24,
+        cite: sources!(error_classes),
+    }
+    err_buffer: c_int [RSMPI_ERR_BUFFER, RSMPI_ERR_BUFFER_fn -> c_int] {
+        mpich: 1, ompi: 1, abi: 1,
+        cite: sources!(error_classes),
+    }
+    err_comm: c_int [RSMPI_ERR_COMM, RSMPI_ERR_COMM_fn -> c_int] {
+        mpich: 5, ompi: 5, abi: 5,
+        cite: sources!(error_classes),
+    }
+    err_conversion: c_int [RSMPI_ERR_CONVERSION, RSMPI_ERR_CONVERSION_fn -> c_int] {
+        mpich: 23, ompi: 25, abi: 25,
+        cite: sources!(error_classes),
+    }
+    err_count: c_int [RSMPI_ERR_COUNT, RSMPI_ERR_COUNT_fn -> c_int] {
+        mpich: 2, ompi: 2, abi: 2,
+        cite: sources!(error_classes),
+    }
+    err_dims: c_int [RSMPI_ERR_DIMS, RSMPI_ERR_DIMS_fn -> c_int] {
+        mpich: 11, ompi: 12, abi: 12,
+        cite: sources!(error_classes),
+    }
+    err_disp: c_int [RSMPI_ERR_DISP, RSMPI_ERR_DISP_fn -> c_int] {
+        mpich: 52, ompi: 26, abi: 26,
+        cite: sources!(error_classes),
+    }
+    err_dup_datarep: c_int [RSMPI_ERR_DUP_DATAREP, RSMPI_ERR_DUP_DATAREP_fn -> c_int] {
+        mpich: 24, ompi: 27, abi: 27,
+        cite: sources!(error_classes),
+    }
+    err_file: c_int [RSMPI_ERR_FILE, RSMPI_ERR_FILE_fn -> c_int] {
+        mpich: 27, ompi: 30, abi: 30,
+        cite: sources!(error_classes),
+    }
+    err_file_exists: c_int [RSMPI_ERR_FILE_EXISTS, RSMPI_ERR_FILE_EXISTS_fn -> c_int] {
+        mpich: 25, ompi: 28, abi: 28,
+        cite: sources!(error_classes),
+    }
+    err_file_in_use: c_int [RSMPI_ERR_FILE_IN_USE, RSMPI_ERR_FILE_IN_USE_fn -> c_int] {
+        mpich: 26, ompi: 29, abi: 29,
+        cite: sources!(error_classes),
+    }
+    err_group: c_int [RSMPI_ERR_GROUP, RSMPI_ERR_GROUP_fn -> c_int] {
+        mpich: 8, ompi: 9, abi: 9,
+        cite: sources!(error_classes),
+    }
+    err_info: c_int [RSMPI_ERR_INFO, RSMPI_ERR_INFO_fn -> c_int] {
+        mpich: 28, ompi: 34, abi: 34,
+        cite: sources!(error_classes),
+    }
+    err_info_key: c_int [RSMPI_ERR_INFO_KEY, RSMPI_ERR_INFO_KEY_fn -> c_int] {
+        mpich: 29, ompi: 31, abi: 31,
+        cite: sources!(error_classes),
+    }
+    err_info_nokey: c_int [RSMPI_ERR_INFO_NOKEY, RSMPI_ERR_INFO_NOKEY_fn -> c_int] {
+        mpich: 31, ompi: 32, abi: 32,
+        cite: sources!(error_classes),
+    }
+    err_info_value: c_int [RSMPI_ERR_INFO_VALUE, RSMPI_ERR_INFO_VALUE_fn -> c_int] {
+        mpich: 30, ompi: 33, abi: 33,
+        cite: sources!(error_classes),
+    }
+    err_intern: c_int [RSMPI_ERR_INTERN, RSMPI_ERR_INTERN_fn -> c_int] {
+        mpich: 16, ompi: 17, abi: 17,
+        cite: sources!(error_classes),
+    }
+    err_in_status: c_int [RSMPI_ERR_IN_STATUS, RSMPI_ERR_IN_STATUS_fn -> c_int] {
+        mpich: 17, ompi: 18, abi: 19,
+        cite: sources!(error_classes),
+    }
+    err_io: c_int [RSMPI_ERR_IO, RSMPI_ERR_IO_fn -> c_int] {
+        mpich: 32, ompi: 35, abi: 35,
+        cite: sources!(error_classes),
+    }
+    err_keyval: c_int [RSMPI_ERR_KEYVAL, RSMPI_ERR_KEYVAL_fn -> c_int] {
+        mpich: 48, ompi: 36, abi: 36,
+        cite: sources!(error_classes),
+    }
+    err_lastcode: c_int [RSMPI_ERR_LASTCODE, RSMPI_ERR_LASTCODE_fn -> c_int] {
+        mpich: 0x3fff_ffff, ompi: 92, abi: 16383,
+        cite: sources!(error_classes),
+    }
+    err_locktype: c_int [RSMPI_ERR_LOCKTYPE, RSMPI_ERR_LOCKTYPE_fn -> c_int] {
+        mpich: 47, ompi: 37, abi: 37,
+        cite: sources!(error_classes),
+    }
+    err_name: c_int [RSMPI_ERR_NAME, RSMPI_ERR_NAME_fn -> c_int] {
+        mpich: 33, ompi: 38, abi: 38,
+        cite: sources!(error_classes),
+    }
+    err_not_same: c_int [RSMPI_ERR_NOT_SAME, RSMPI_ERR_NOT_SAME_fn -> c_int] {
+        mpich: 35, ompi: 40, abi: 40,
+        cite: sources!(error_classes),
+    }
+    err_no_mem: c_int [RSMPI_ERR_NO_MEM, RSMPI_ERR_NO_MEM_fn -> c_int] {
+        mpich: 34, ompi: 39, abi: 39,
+        cite: sources!(error_classes),
+    }
+    err_no_space: c_int [RSMPI_ERR_NO_SPACE, RSMPI_ERR_NO_SPACE_fn -> c_int] {
+        mpich: 36, ompi: 41, abi: 41,
+        cite: sources!(error_classes),
+    }
+    err_no_such_file: c_int [RSMPI_ERR_NO_SUCH_FILE, RSMPI_ERR_NO_SUCH_FILE_fn -> c_int] {
+        mpich: 37, ompi: 42, abi: 42,
+        cite: sources!(error_classes),
+    }
+    err_op: c_int [RSMPI_ERR_OP, RSMPI_ERR_OP_fn -> c_int] {
+        mpich: 9, ompi: 10, abi: 10,
+        cite: sources!(error_classes),
+    }
+    err_other: c_int [RSMPI_ERR_OTHER, RSMPI_ERR_OTHER_fn -> c_int] {
+        mpich: 15, ompi: 16, abi: 16,
+        cite: sources!(error_classes),
+    }
+    err_pending: c_int [RSMPI_ERR_PENDING, RSMPI_ERR_PENDING_fn -> c_int] {
+        mpich: 18, ompi: 19, abi: 18,
+        cite: sources!(error_classes),
+    }
+    err_port: c_int [RSMPI_ERR_PORT, RSMPI_ERR_PORT_fn -> c_int] {
+        mpich: 38, ompi: 43, abi: 43,
+        cite: sources!(error_classes),
+    }
+    err_quota: c_int [RSMPI_ERR_QUOTA, RSMPI_ERR_QUOTA_fn -> c_int] {
+        mpich: 39, ompi: 44, abi: 44,
+        cite: sources!(error_classes),
+    }
+    err_rank: c_int [RSMPI_ERR_RANK, RSMPI_ERR_RANK_fn -> c_int] {
+        mpich: 6, ompi: 6, abi: 6,
+        cite: sources!(error_classes),
+    }
+    err_read_only: c_int [RSMPI_ERR_READ_ONLY, RSMPI_ERR_READ_ONLY_fn -> c_int] {
+        mpich: 40, ompi: 45, abi: 45,
+        cite: sources!(error_classes),
+    }
+    err_request: c_int [RSMPI_ERR_REQUEST, RSMPI_ERR_REQUEST_fn -> c_int] {
+        mpich: 19, ompi: 7, abi: 7,
+        cite: sources!(error_classes),
+    }
+    err_rma_attach: c_int [RSMPI_ERR_RMA_ATTACH, RSMPI_ERR_RMA_ATTACH_fn -> c_int] {
+        mpich: 56, ompi: 69, abi: 46,
+        cite: sources!(error_classes),
+    }
+    err_rma_conflict: c_int [RSMPI_ERR_RMA_CONFLICT, RSMPI_ERR_RMA_CONFLICT_fn -> c_int] {
+        mpich: 49, ompi: 46, abi: 47,
+        cite: sources!(error_classes),
+    }
+    err_rma_flavor: c_int [RSMPI_ERR_RMA_FLAVOR, RSMPI_ERR_RMA_FLAVOR_fn -> c_int] {
+        mpich: 58, ompi: 70, abi: 57,
+        cite: sources!(error_classes),
+    }
+    err_rma_range: c_int [RSMPI_ERR_RMA_RANGE, RSMPI_ERR_RMA_RANGE_fn -> c_int] {
+        mpich: 55, ompi: 68, abi: 48,
+        cite: sources!(error_classes),
+    }
+    err_rma_shared: c_int [RSMPI_ERR_RMA_SHARED, RSMPI_ERR_RMA_SHARED_fn -> c_int] {
+        mpich: 57, ompi: 71, abi: 49,
+        cite: sources!(error_classes),
+    }
+    err_rma_sync: c_int [RSMPI_ERR_RMA_SYNC, RSMPI_ERR_RMA_SYNC_fn -> c_int] {
+        mpich: 50, ompi: 47, abi: 50,
+        cite: sources!(error_classes),
+    }
+    err_root: c_int [RSMPI_ERR_ROOT, RSMPI_ERR_ROOT_fn -> c_int] {
+        mpich: 7, ompi: 8, abi: 8,
+        cite: sources!(error_classes),
+    }
+    err_service: c_int [RSMPI_ERR_SERVICE, RSMPI_ERR_SERVICE_fn -> c_int] {
+        mpich: 41, ompi: 48, abi: 51,
+        cite: sources!(error_classes),
+    }
+    err_size: c_int [RSMPI_ERR_SIZE, RSMPI_ERR_SIZE_fn -> c_int] {
+        mpich: 51, ompi: 49, abi: 52,
+        cite: sources!(error_classes),
+    }
+    err_spawn: c_int [RSMPI_ERR_SPAWN, RSMPI_ERR_SPAWN_fn -> c_int] {
+        mpich: 42, ompi: 50, abi: 53,
+        cite: sources!(error_classes),
+    }
+    err_tag: c_int [RSMPI_ERR_TAG, RSMPI_ERR_TAG_fn -> c_int] {
+        mpich: 4, ompi: 4, abi: 4,
+        cite: sources!(error_classes),
+    }
+    err_topology: c_int [RSMPI_ERR_TOPOLOGY, RSMPI_ERR_TOPOLOGY_fn -> c_int] {
+        mpich: 10, ompi: 11, abi: 11,
+        cite: sources!(error_classes),
+    }
+    err_truncate: c_int [RSMPI_ERR_TRUNCATE, RSMPI_ERR_TRUNCATE_fn -> c_int] {
+        mpich: 14, ompi: 15, abi: 15,
+        cite: sources!(error_classes),
+    }
+    err_type: c_int [RSMPI_ERR_TYPE, RSMPI_ERR_TYPE_fn -> c_int] {
+        mpich: 3, ompi: 3, abi: 3,
+        cite: sources!(error_classes),
+    }
+    err_unknown: c_int [RSMPI_ERR_UNKNOWN, RSMPI_ERR_UNKNOWN_fn -> c_int] {
+        mpich: 13, ompi: 14, abi: 14,
+        cite: sources!(error_classes),
+    }
+    err_unsupported_datarep: c_int [RSMPI_ERR_UNSUPPORTED_DATAREP, RSMPI_ERR_UNSUPPORTED_DATAREP_fn -> c_int] {
+        mpich: 43, ompi: 51, abi: 54,
+        cite: sources!(error_classes),
+    }
+    err_unsupported_operation: c_int [RSMPI_ERR_UNSUPPORTED_OPERATION, RSMPI_ERR_UNSUPPORTED_OPERATION_fn -> c_int] {
+        mpich: 44, ompi: 52, abi: 55,
+        cite: sources!(error_classes),
+    }
+    err_win: c_int [RSMPI_ERR_WIN, RSMPI_ERR_WIN_fn -> c_int] {
+        mpich: 45, ompi: 53, abi: 56,
+        cite: sources!(error_classes),
+    }
+    host: c_int [RSMPI_HOST, RSMPI_HOST_fn -> c_int] {
+        mpich: 0x6440_0003, ompi: 1, abi: 503,
+        cite: sources!(headers),
+    }
+    io: c_int [RSMPI_IO, RSMPI_IO_fn -> c_int] {
+        mpich: 0x6440_0005, ompi: 2, abi: 502,
+        cite: sources!(headers),
+    }
+    wtime_is_global: c_int [RSMPI_WTIME_IS_GLOBAL, RSMPI_WTIME_IS_GLOBAL_fn -> c_int] {
+        mpich: 0x6440_0007, ompi: 3, abi: 504,
+        cite: sources!(headers),
+    }
+    lastusedcode: c_int [RSMPI_LASTUSEDCODE, RSMPI_LASTUSEDCODE_fn -> c_int] {
+        mpich: 0x6440_000b, ompi: 5, abi: 506,
+        cite: sources!(headers),
+    }
+    typeclass_integer: c_int [RSMPI_TYPECLASS_INTEGER, RSMPI_TYPECLASS_INTEGER_fn -> c_int] {
+        mpich: 2, ompi: 1, abi: 192,
+        cite: sources!(headers),
+    }
+    typeclass_real: c_int [RSMPI_TYPECLASS_REAL, RSMPI_TYPECLASS_REAL_fn -> c_int] {
+        mpich: 1, ompi: 2, abi: 193,
+        cite: sources!(headers),
+    }
+    typeclass_complex: c_int [RSMPI_TYPECLASS_COMPLEX, RSMPI_TYPECLASS_COMPLEX_fn -> c_int] {
+        mpich: 3, ompi: 3, abi: 194,
+        cite: sources!(headers),
+    }
+    combiner_named: c_int [RSMPI_COMBINER_NAMED, RSMPI_COMBINER_NAMED_fn -> c_int] {
+        mpich: 1, ompi: 0, abi: 101,
+        cite: sources!(headers),
+    }
+    byte: usize [RSMPI_BYTE, RSMPI_BYTE_fn -> MPI_Datatype] {
+        mpich: 0x4c00_010d, ompi: addr("ompi_mpi_byte"), abi: 0x247,
+        cite: sources!(headers),
+    }
+    int8_t: usize [RSMPI_INT8_T, RSMPI_INT8_T_fn -> MPI_Datatype] {
+        mpich: 0x4c00_0137, ompi: addr("ompi_mpi_int8_t"), abi: 0x240,
+        cite: sources!(headers),
+    }
+    int16_t: usize [RSMPI_INT16_T, RSMPI_INT16_T_fn -> MPI_Datatype] {
+        mpich: 0x4c00_0238, ompi: addr("ompi_mpi_int16_t"), abi: 0x248,
+        cite: sources!(headers),
+    }
+    int32_t: usize [RSMPI_INT32_T, RSMPI_INT32_T_fn -> MPI_Datatype] {
+        mpich: 0x4c00_0439, ompi: addr("ompi_mpi_int32_t"), abi: 0x250,
+        cite: sources!(headers),
+    }
+    int64_t: usize [RSMPI_INT64_T, RSMPI_INT64_T_fn -> MPI_Datatype] {
+        mpich: 0x4c00_083a, ompi: addr("ompi_mpi_int64_t"), abi: 0x258,
+        cite: sources!(headers),
+    }
+    uint8_t: usize [RSMPI_UINT8_T, RSMPI_UINT8_T_fn -> MPI_Datatype] {
+        mpich: 0x4c00_013b, ompi: addr("ompi_mpi_uint8_t"), abi: 0x241,
+        cite: sources!(headers),
+    }
+    uint16_t: usize [RSMPI_UINT16_T, RSMPI_UINT16_T_fn -> MPI_Datatype] {
+        mpich: 0x4c00_023c, ompi: addr("ompi_mpi_uint16_t"), abi: 0x249,
+        cite: sources!(headers),
+    }
+    uint32_t: usize [RSMPI_UINT32_T, RSMPI_UINT32_T_fn -> MPI_Datatype] {
+        mpich: 0x4c00_043d, ompi: addr("ompi_mpi_uint32_t"), abi: 0x251,
+        cite: sources!(headers),
+    }
+    uint64_t: usize [RSMPI_UINT64_T, RSMPI_UINT64_T_fn -> MPI_Datatype] {
+        mpich: 0x4c00_083e, ompi: addr("ompi_mpi_uint64_t"), abi: 0x259,
+        cite: sources!(headers),
+    }
+    float: usize [RSMPI_FLOAT, RSMPI_FLOAT_fn -> MPI_Datatype] {
+        mpich: 0x4c00_040a, ompi: addr("ompi_mpi_float"), abi: 0x210,
+        cite: sources!(headers),
+    }
+    double: usize [RSMPI_DOUBLE, RSMPI_DOUBLE_fn -> MPI_Datatype] {
+        mpich: 0x4c00_080b, ompi: addr("ompi_mpi_double"), abi: 0x214,
+        cite: sources!(headers),
+    }
+    c_bool: usize [RSMPI_C_BOOL, RSMPI_C_BOOL_fn -> MPI_Datatype] {
+        mpich: 0x4c00_013f, ompi: addr("ompi_mpi_c_bool"), abi: 0x238,
+        cite: sources!(headers),
+    }
+    op_min: usize [RSMPI_MIN, RSMPI_MIN_fn -> MPI_Op] {
+        mpich: 0x5800_0002, ompi: addr("ompi_mpi_op_min"), abi: 0x22,
+        cite: sources!(headers),
+    }
+    op_max: usize [RSMPI_MAX, RSMPI_MAX_fn -> MPI_Op] {
+        mpich: 0x5800_0001, ompi: addr("ompi_mpi_op_max"), abi: 0x23,
+        cite: sources!(headers),
+    }
+    op_sum: usize [RSMPI_SUM, RSMPI_SUM_fn -> MPI_Op] {
+        mpich: 0x5800_0003, ompi: addr("ompi_mpi_op_sum"), abi: 0x21,
+        cite: sources!(headers),
+    }
     // C datatypes.
-    pub char: usize,
-    pub signed_char: usize,
-    pub unsigned_char: usize,
-    pub short: usize,
-    pub unsigned_short: usize,
-    pub int: usize,
-    pub unsigned: usize,
-    pub long: usize,
-    pub unsigned_long: usize,
-    pub long_long_int: usize,
-    pub unsigned_long_long: usize,
-    pub long_double: usize,
-    pub wchar: usize,
-    pub packed: usize,
-    pub aint: usize,
-    pub count: usize,
-    pub offset: usize,
-    pub c_float_complex: usize,
-    pub c_double_complex: usize,
-    pub c_long_double_complex: usize,
-    pub cxx_bool: usize,
-    pub cxx_float_complex: usize,
-    pub cxx_double_complex: usize,
-    pub cxx_long_double_complex: usize,
+    char: usize [RSMPI_CHAR, RSMPI_CHAR_fn -> MPI_Datatype] {
+        mpich: 0x4c000101, ompi: addr("ompi_mpi_char"), abi: 0x243,
+        cite: sources!(headers),
+    }
+    signed_char: usize [RSMPI_SIGNED_CHAR, RSMPI_SIGNED_CHAR_fn -> MPI_Datatype] {
+        mpich: 0x4c000118, ompi: addr("ompi_mpi_signed_char"), abi: 0x244,
+        cite: sources!(headers),
+    }
+    unsigned_char: usize [RSMPI_UNSIGNED_CHAR, RSMPI_UNSIGNED_CHAR_fn -> MPI_Datatype] {
+        mpich: 0x4c000102, ompi: addr("ompi_mpi_unsigned_char"), abi: 0x245,
+        cite: sources!(headers),
+    }
+    short: usize [RSMPI_SHORT, RSMPI_SHORT_fn -> MPI_Datatype] {
+        mpich: 0x4c000203, ompi: addr("ompi_mpi_short"), abi: 0x208,
+        cite: sources!(headers),
+    }
+    unsigned_short: usize [RSMPI_UNSIGNED_SHORT, RSMPI_UNSIGNED_SHORT_fn -> MPI_Datatype] {
+        mpich: 0x4c000204, ompi: addr("ompi_mpi_unsigned_short"), abi: 0x20c,
+        cite: sources!(headers),
+    }
+    int: usize [RSMPI_INT, RSMPI_INT_fn -> MPI_Datatype] {
+        mpich: 0x4c000405, ompi: addr("ompi_mpi_int"), abi: 0x209,
+        cite: sources!(headers),
+    }
+    unsigned: usize [RSMPI_UNSIGNED, RSMPI_UNSIGNED_fn -> MPI_Datatype] {
+        mpich: 0x4c000406, ompi: addr("ompi_mpi_unsigned"), abi: 0x20d,
+        cite: sources!(headers),
+    }
+    long: usize [RSMPI_LONG, RSMPI_LONG_fn -> MPI_Datatype] {
+        mpich: 0x4c000807, ompi: addr("ompi_mpi_long"), abi: 0x20a,
+        cite: sources!(headers),
+    }
+    unsigned_long: usize [RSMPI_UNSIGNED_LONG, RSMPI_UNSIGNED_LONG_fn -> MPI_Datatype] {
+        mpich: 0x4c000808, ompi: addr("ompi_mpi_unsigned_long"), abi: 0x20e,
+        cite: sources!(headers),
+    }
+    long_long_int: usize [RSMPI_LONG_LONG_INT, RSMPI_LONG_LONG_INT_fn -> MPI_Datatype] {
+        mpich: 0x4c000809, ompi: addr("ompi_mpi_long_long_int"), abi: 0x20b,
+        cite: sources!(headers),
+    }
+    unsigned_long_long: usize [RSMPI_UNSIGNED_LONG_LONG, RSMPI_UNSIGNED_LONG_LONG_fn -> MPI_Datatype] {
+        mpich: 0x4c000819, ompi: addr("ompi_mpi_unsigned_long_long"), abi: 0x20f,
+        cite: sources!(headers),
+    }
+    long_double: usize [RSMPI_LONG_DOUBLE, RSMPI_LONG_DOUBLE_fn -> MPI_Datatype] {
+        mpich: 0x4c00100c, ompi: addr("ompi_mpi_long_double"), abi: 0x220,
+        cite: sources!(headers),
+    }
+    wchar: usize [RSMPI_WCHAR, RSMPI_WCHAR_fn -> MPI_Datatype] {
+        mpich: 0x4c00040e, ompi: addr("ompi_mpi_wchar"), abi: 0x23c,
+        cite: sources!(headers),
+    }
+    packed: usize [RSMPI_PACKED, RSMPI_PACKED_fn -> MPI_Datatype] {
+        mpich: 0x4c00010f, ompi: addr("ompi_mpi_packed"), abi: 0x207,
+        cite: sources!(headers),
+    }
+    aint: usize [RSMPI_AINT, RSMPI_AINT_fn -> MPI_Datatype] {
+        mpich: 0x4c000843, ompi: addr("ompi_mpi_aint"), abi: 0x201,
+        cite: sources!(headers),
+    }
+    count: usize [RSMPI_COUNT, RSMPI_COUNT_fn -> MPI_Datatype] {
+        mpich: 0x4c000845, ompi: addr("ompi_mpi_count"), abi: 0x202,
+        cite: sources!(headers),
+    }
+    offset: usize [RSMPI_OFFSET, RSMPI_OFFSET_fn -> MPI_Datatype] {
+        mpich: 0x4c000844, ompi: addr("ompi_mpi_offset"), abi: 0x203,
+        cite: sources!(headers),
+    }
+    c_float_complex: usize [RSMPI_C_FLOAT_COMPLEX, RSMPI_C_FLOAT_COMPLEX_fn -> MPI_Datatype] {
+        mpich: 0x4c000840, ompi: addr("ompi_mpi_c_float_complex"), abi: 0x212,
+        cite: sources!(headers),
+    }
+    c_double_complex: usize [RSMPI_C_DOUBLE_COMPLEX, RSMPI_C_DOUBLE_COMPLEX_fn -> MPI_Datatype] {
+        mpich: 0x4c001041, ompi: addr("ompi_mpi_c_double_complex"), abi: 0x216,
+        cite: sources!(headers),
+    }
+    c_long_double_complex: usize [RSMPI_C_LONG_DOUBLE_COMPLEX, RSMPI_C_LONG_DOUBLE_COMPLEX_fn -> MPI_Datatype] {
+        mpich: 0x4c002042, ompi: addr("ompi_mpi_c_long_double_complex"), abi: 0x224,
+        cite: sources!(headers),
+    }
+    cxx_bool: usize [RSMPI_CXX_BOOL, RSMPI_CXX_BOOL_fn -> MPI_Datatype] {
+        mpich: 0x4c000133, ompi: addr("ompi_mpi_cxx_bool"), abi: 0x239,
+        cite: sources!(headers),
+    }
+    cxx_float_complex: usize [RSMPI_CXX_FLOAT_COMPLEX, RSMPI_CXX_FLOAT_COMPLEX_fn -> MPI_Datatype] {
+        mpich: 0x4c000834, ompi: addr("ompi_mpi_cxx_cplex"), abi: 0x213,
+        cite: sources!(headers),
+    }
+    cxx_double_complex: usize [RSMPI_CXX_DOUBLE_COMPLEX, RSMPI_CXX_DOUBLE_COMPLEX_fn -> MPI_Datatype] {
+        mpich: 0x4c001035, ompi: addr("ompi_mpi_cxx_dblcplex"), abi: 0x217,
+        cite: sources!(headers),
+    }
+    cxx_long_double_complex: usize [RSMPI_CXX_LONG_DOUBLE_COMPLEX, RSMPI_CXX_LONG_DOUBLE_COMPLEX_fn -> MPI_Datatype] {
+        mpich: 0x4c002036, ompi: addr("ompi_mpi_cxx_ldblcplex"), abi: 0x225,
+        cite: sources!(headers),
+    }
     // MAXLOC/MINLOC pair datatypes.
-    pub float_int: usize,
-    pub double_int: usize,
-    pub long_int: usize,
-    pub two_int: usize,
-    pub short_int: usize,
-    pub long_double_int: usize,
+    float_int: usize [RSMPI_FLOAT_INT, RSMPI_FLOAT_INT_fn -> MPI_Datatype] {
+        mpich: 0x8c000000, ompi: addr("ompi_mpi_float_int"), abi: 0x228,
+        cite: sources!(headers),
+    }
+    double_int: usize [RSMPI_DOUBLE_INT, RSMPI_DOUBLE_INT_fn -> MPI_Datatype] {
+        mpich: 0x8c000001, ompi: addr("ompi_mpi_double_int"), abi: 0x229,
+        cite: sources!(headers),
+    }
+    long_int: usize [RSMPI_LONG_INT, RSMPI_LONG_INT_fn -> MPI_Datatype] {
+        mpich: 0x8c000002, ompi: addr("ompi_mpi_long_int"), abi: 0x22a,
+        cite: sources!(headers),
+    }
+    two_int: usize [RSMPI_2INT, RSMPI_2INT_fn -> MPI_Datatype] {
+        mpich: 0x4c000816, ompi: addr("ompi_mpi_2int"), abi: 0x22b,
+        cite: sources!(headers),
+    }
+    short_int: usize [RSMPI_SHORT_INT, RSMPI_SHORT_INT_fn -> MPI_Datatype] {
+        mpich: 0x8c000003, ompi: addr("ompi_mpi_short_int"), abi: 0x22c,
+        cite: sources!(headers),
+    }
+    long_double_int: usize [RSMPI_LONG_DOUBLE_INT, RSMPI_LONG_DOUBLE_INT_fn -> MPI_Datatype] {
+        mpich: 0x8c000004, ompi: addr("ompi_mpi_longdbl_int"), abi: 0x22d,
+        cite: sources!(headers),
+    }
     // Fortran datatypes.
-    pub integer: usize,
-    pub integer1: usize,
-    pub integer2: usize,
-    pub integer4: usize,
-    pub integer8: usize,
-    pub real: usize,
-    pub real4: usize,
-    pub real8: usize,
-    pub double_precision: usize,
-    pub complex: usize,
-    pub complex8: usize,
-    pub complex16: usize,
-    pub double_complex: usize,
-    pub logical: usize,
-    pub character: usize,
-    pub two_integer: usize,
-    pub two_real: usize,
-    pub two_double_precision: usize,
-    pub real16: usize,
-    pub complex32: usize,
+    integer: usize [RSMPI_INTEGER, RSMPI_INTEGER_fn -> MPI_Datatype] {
+        mpich: 0x4c00041b, ompi: addr("ompi_mpi_integer"), abi: 0x219,
+        cite: sources!(headers),
+    }
+    integer1: usize [RSMPI_INTEGER1, RSMPI_INTEGER1_fn -> MPI_Datatype] {
+        mpich: 0x4c00012d, ompi: addr("ompi_mpi_integer1"), abi: 0x2c1,
+        cite: sources!(headers),
+    }
+    integer2: usize [RSMPI_INTEGER2, RSMPI_INTEGER2_fn -> MPI_Datatype] {
+        mpich: 0x4c00022f, ompi: addr("ompi_mpi_integer2"), abi: 0x2c9,
+        cite: sources!(headers),
+    }
+    integer4: usize [RSMPI_INTEGER4, RSMPI_INTEGER4_fn -> MPI_Datatype] {
+        mpich: 0x4c000430, ompi: addr("ompi_mpi_integer4"), abi: 0x2d1,
+        cite: sources!(headers),
+    }
+    integer8: usize [RSMPI_INTEGER8, RSMPI_INTEGER8_fn -> MPI_Datatype] {
+        mpich: 0x4c000831, ompi: addr("ompi_mpi_integer8"), abi: 0x2d9,
+        cite: sources!(headers),
+    }
+    real: usize [RSMPI_REAL, RSMPI_REAL_fn -> MPI_Datatype] {
+        mpich: 0x4c00041c, ompi: addr("ompi_mpi_real"), abi: 0x21a,
+        cite: sources!(headers),
+    }
+    real4: usize [RSMPI_REAL4, RSMPI_REAL4_fn -> MPI_Datatype] {
+        mpich: 0x4c000427, ompi: addr("ompi_mpi_real4"), abi: 0x2d2,
+        cite: sources!(headers),
+    }
+    real8: usize [RSMPI_REAL8, RSMPI_REAL8_fn -> MPI_Datatype] {
+        mpich: 0x4c000829, ompi: addr("ompi_mpi_real8"), abi: 0x2da,
+        cite: sources!(headers),
+    }
+    double_precision: usize [RSMPI_DOUBLE_PRECISION, RSMPI_DOUBLE_PRECISION_fn -> MPI_Datatype] {
+        mpich: 0x4c00081f, ompi: addr("ompi_mpi_dblprec"), abi: 0x21c,
+        cite: sources!(headers),
+    }
+    complex: usize [RSMPI_COMPLEX, RSMPI_COMPLEX_fn -> MPI_Datatype] {
+        mpich: 0x4c00081e, ompi: addr("ompi_mpi_cplex"), abi: 0x21b,
+        cite: sources!(headers),
+    }
+    complex8: usize [RSMPI_COMPLEX8, RSMPI_COMPLEX8_fn -> MPI_Datatype] {
+        mpich: 0x4c000828, ompi: addr("ompi_mpi_complex8"), abi: 0x2db,
+        cite: sources!(headers),
+    }
+    complex16: usize [RSMPI_COMPLEX16, RSMPI_COMPLEX16_fn -> MPI_Datatype] {
+        mpich: 0x4c00102a, ompi: addr("ompi_mpi_complex16"), abi: 0x2e3,
+        cite: sources!(headers),
+    }
+    double_complex: usize [RSMPI_DOUBLE_COMPLEX, RSMPI_DOUBLE_COMPLEX_fn -> MPI_Datatype] {
+        mpich: 0x4c001022, ompi: addr("ompi_mpi_dblcplex"), abi: 0x21d,
+        cite: sources!(headers),
+    }
+    logical: usize [RSMPI_LOGICAL, RSMPI_LOGICAL_fn -> MPI_Datatype] {
+        mpich: 0x4c00041d, ompi: addr("ompi_mpi_logical"), abi: 0x218,
+        cite: sources!(headers),
+    }
+    character: usize [RSMPI_CHARACTER, RSMPI_CHARACTER_fn -> MPI_Datatype] {
+        mpich: 0x4c00011a, ompi: addr("ompi_mpi_character"), abi: 0x21e,
+        cite: sources!(headers),
+    }
+    two_integer: usize [RSMPI_2INTEGER, RSMPI_2INTEGER_fn -> MPI_Datatype] {
+        mpich: 0x4c000820, ompi: addr("ompi_mpi_2integer"), abi: 0x232,
+        cite: sources!(headers),
+    }
+    two_real: usize [RSMPI_2REAL, RSMPI_2REAL_fn -> MPI_Datatype] {
+        mpich: 0x4c000821, ompi: addr("ompi_mpi_2real"), abi: 0x230,
+        cite: sources!(headers),
+    }
+    two_double_precision: usize [RSMPI_2DOUBLE_PRECISION, RSMPI_2DOUBLE_PRECISION_fn -> MPI_Datatype] {
+        mpich: 0x4c001023, ompi: addr("ompi_mpi_2dblprec"), abi: 0x231,
+        cite: sources!(headers),
+    }
+    real16: usize [RSMPI_REAL16, RSMPI_REAL16_fn -> MPI_Datatype] {
+        mpich: 0x4c00102b, ompi: addr("ompi_mpi_real16"), abi: 0x2e2,
+        cite: sources!(headers),
+    }
+    complex32: usize [RSMPI_COMPLEX32, RSMPI_COMPLEX32_fn -> MPI_Datatype] {
+        mpich: 0x4c00202c, ompi: addr("ompi_mpi_complex32"), abi: 0x2eb,
+        cite: sources!(headers),
+    }
     // Predefined reduction ops.
-    pub op_prod: usize,
-    pub op_land: usize,
-    pub op_band: usize,
-    pub op_lor: usize,
-    pub op_bor: usize,
-    pub op_lxor: usize,
-    pub op_bxor: usize,
-    pub op_minloc: usize,
-    pub op_maxloc: usize,
+    op_prod: usize [RSMPI_PROD, RSMPI_PROD_fn -> MPI_Op] {
+        mpich: 0x58000004, ompi: addr("ompi_mpi_op_prod"), abi: 0x24,
+        cite: sources!(headers),
+    }
+    op_land: usize [RSMPI_LAND, RSMPI_LAND_fn -> MPI_Op] {
+        mpich: 0x58000005, ompi: addr("ompi_mpi_op_land"), abi: 0x30,
+        cite: sources!(headers),
+    }
+    op_band: usize [RSMPI_BAND, RSMPI_BAND_fn -> MPI_Op] {
+        mpich: 0x58000006, ompi: addr("ompi_mpi_op_band"), abi: 0x28,
+        cite: sources!(headers),
+    }
+    op_lor: usize [RSMPI_LOR, RSMPI_LOR_fn -> MPI_Op] {
+        mpich: 0x58000007, ompi: addr("ompi_mpi_op_lor"), abi: 0x31,
+        cite: sources!(headers),
+    }
+    op_bor: usize [RSMPI_BOR, RSMPI_BOR_fn -> MPI_Op] {
+        mpich: 0x58000008, ompi: addr("ompi_mpi_op_bor"), abi: 0x29,
+        cite: sources!(headers),
+    }
+    op_lxor: usize [RSMPI_LXOR, RSMPI_LXOR_fn -> MPI_Op] {
+        mpich: 0x58000009, ompi: addr("ompi_mpi_op_lxor"), abi: 0x32,
+        cite: sources!(headers),
+    }
+    op_bxor: usize [RSMPI_BXOR, RSMPI_BXOR_fn -> MPI_Op] {
+        mpich: 0x5800000a, ompi: addr("ompi_mpi_op_bxor"), abi: 0x2a,
+        cite: sources!(headers),
+    }
+    op_minloc: usize [RSMPI_MINLOC, RSMPI_MINLOC_fn -> MPI_Op] {
+        mpich: 0x5800000b, ompi: addr("ompi_mpi_op_minloc"), abi: 0x38,
+        cite: sources!(headers),
+    }
+    op_maxloc: usize [RSMPI_MAXLOC, RSMPI_MAXLOC_fn -> MPI_Op] {
+        mpich: 0x5800000c, ompi: addr("ompi_mpi_op_maxloc"), abi: 0x39,
+        cite: sources!(headers),
+    }
     /// Offsets of `MPI_SOURCE`, `MPI_TAG`, `MPI_ERROR` in the family's `MPI_Status`.
-    pub status_offsets: (usize, usize, usize),
+    status_offsets: (usize, usize, usize) [explicit] {
+        mpich: MPICH_STATUS.offsets, ompi: OPEN_MPI_STATUS.offsets, abi: STANDARD_ABI_STATUS.offsets,
+        cite: sources!(status_layout),
+    }
     /// `sizeof(MPI_Status)` of the family: the stride of its status arrays. It differs from the
     /// stride of the neutral `MPI_Status` (80 bytes), which is why a status array is never passed
     /// to the library as it is.
-    pub status_size: usize,
+    status_size: usize [explicit] {
+        mpich: MPICH_STATUS.size, ompi: OPEN_MPI_STATUS.size, abi: STANDARD_ABI_STATUS.size,
+        cite: sources!(status_layout),
+    }
 }
 
 /// The layout of a family's `MPI_Status`: its size and the offsets of `MPI_SOURCE`, `MPI_TAG` and
@@ -313,629 +1039,6 @@ pub const VERSION_BUFFER: usize = 8192;
 pub const ERROR_BUFFER: usize = 1024;
 
 impl Consts {
-    /// The table of `family`. `addr` resolves an exported data symbol to its address; it
-    /// is called only for [`Family::OpenMpi`].
-    pub fn for_family(family: Family, mut addr: impl FnMut(&str) -> usize) -> Consts {
-        match family {
-            Family::Mpich => Consts {
-                comm_world: 0x4400_0000,
-                comm_self: 0x4400_0001,
-                comm_null: 0x0400_0000,
-                datatype_null: 0x0c00_0000,
-                info_null: 0x1c00_0000,
-                message_null: 0x2c00_0000,
-                message_no_proc: 0x6c00_0000,
-                request_null: 0x2c00_0000,
-                group_null: 0x0800_0000,
-                group_empty: 0x4800_0000,
-                errors_are_fatal: 0x5400_0000,
-                errors_return: 0x5400_0001,
-                // ROMIO's `MPI_FILE_NULL` is `((MPI_File)0)`.
-                file_null: 0,
-                // `(MPI_Status *)1`: MPICH `v4.3.2` `src/include/mpi.h.in` L546-547.
-                status_ignore: 1,
-                in_place: usize::MAX,
-                unweighted: 0,
-                weights_empty: 0,
-                any_source: -2,
-                any_tag: -1,
-                proc_null: -1,
-                // MPICH `v4.3.2` `mpi.h.in` L537: `MPI_ROOT (-3)`.
-                root: -3,
-                undefined: -32766,
-                thread_single: 0,
-                thread_funneled: 1,
-                thread_serialized: 2,
-                thread_multiple: 3,
-                tag_ub: 0x6440_0001,
-                appnum: 0x6440_000d,
-                universe_size: 0x6440_0009,
-                // ROMIO `src/mpi/romio/include/mpio.h.in` at tag `v4.3.2` (`pmodels/mpich`,
-                // L85-L107): literals, not configure-dependent. `MPI_FILE_NULL` is
-                // `((MPI_File)0)` there (L101).
-                mode_create: 1,
-                mode_rdonly: 2,
-                mode_rdwr: 8,
-                mode_excl: 64,
-                mode_delete_on_close: 16,
-                mode_append: 128,
-                seek_set: 600,
-                seek_cur: 602,
-                seek_end: 604,
-                ident: 0,
-                congruent: 1,
-                similar: 2,
-                unequal: 3,
-                graph: 1,
-                cart: 2,
-                dist_graph: 3,
-                comm_type_shared: 1,
-                // MPICH `v4.3.2` `mpi.h.in` L523 `@BSEND_OVERHEAD@` (`sizeof(MPII_Bsend_data_t)`, a
-                // build-time value; see the field doc), 96 per `d224b2bf` `mpi.h` L297.
-                bsend_overhead: 96,
-                max_processor_name: 128,
-                max_library_version_string: 8192,
-                err_access: 20,
-                err_amode: 21,
-                err_arg: 12,
-                err_assert: 53,
-                err_bad_file: 22,
-                err_base: 46,
-                err_buffer: 1,
-                err_comm: 5,
-                err_conversion: 23,
-                err_count: 2,
-                err_dims: 11,
-                err_disp: 52,
-                err_dup_datarep: 24,
-                err_file: 27,
-                err_file_exists: 25,
-                err_file_in_use: 26,
-                err_group: 8,
-                err_info: 28,
-                err_info_key: 29,
-                err_info_nokey: 31,
-                err_info_value: 30,
-                err_intern: 16,
-                err_in_status: 17,
-                err_io: 32,
-                err_keyval: 48,
-                err_lastcode: 0x3fff_ffff,
-                err_locktype: 47,
-                err_name: 33,
-                err_not_same: 35,
-                err_no_mem: 34,
-                err_no_space: 36,
-                err_no_such_file: 37,
-                err_op: 9,
-                err_other: 15,
-                err_pending: 18,
-                err_port: 38,
-                err_quota: 39,
-                err_rank: 6,
-                err_read_only: 40,
-                err_request: 19,
-                err_rma_attach: 56,
-                err_rma_conflict: 49,
-                err_rma_flavor: 58,
-                err_rma_range: 55,
-                err_rma_shared: 57,
-                err_rma_sync: 50,
-                err_root: 7,
-                err_service: 41,
-                err_size: 51,
-                err_spawn: 42,
-                err_tag: 4,
-                err_topology: 10,
-                err_truncate: 14,
-                err_type: 3,
-                err_unknown: 13,
-                err_unsupported_datarep: 43,
-                err_unsupported_operation: 44,
-                err_win: 45,
-                host: 0x6440_0003,
-                io: 0x6440_0005,
-                wtime_is_global: 0x6440_0007,
-                lastusedcode: 0x6440_000b,
-                typeclass_integer: 2,
-                typeclass_real: 1,
-                typeclass_complex: 3,
-                combiner_named: 1,
-                byte: 0x4c00_010d,
-                int8_t: 0x4c00_0137,
-                int16_t: 0x4c00_0238,
-                int32_t: 0x4c00_0439,
-                int64_t: 0x4c00_083a,
-                uint8_t: 0x4c00_013b,
-                uint16_t: 0x4c00_023c,
-                uint32_t: 0x4c00_043d,
-                uint64_t: 0x4c00_083e,
-                float: 0x4c00_040a,
-                double: 0x4c00_080b,
-                c_bool: 0x4c00_013f,
-                op_max: 0x5800_0001,
-                op_min: 0x5800_0002,
-                op_sum: 0x5800_0003,
-                // C datatypes.
-                char: 0x4c000101,
-                signed_char: 0x4c000118,
-                unsigned_char: 0x4c000102,
-                short: 0x4c000203,
-                unsigned_short: 0x4c000204,
-                int: 0x4c000405,
-                unsigned: 0x4c000406,
-                long: 0x4c000807,
-                unsigned_long: 0x4c000808,
-                long_long_int: 0x4c000809,
-                unsigned_long_long: 0x4c000819,
-                long_double: 0x4c00100c,
-                wchar: 0x4c00040e,
-                packed: 0x4c00010f,
-                aint: 0x4c000843,
-                count: 0x4c000845,
-                offset: 0x4c000844,
-                c_float_complex: 0x4c000840,
-                c_double_complex: 0x4c001041,
-                c_long_double_complex: 0x4c002042,
-                cxx_bool: 0x4c000133,
-                cxx_float_complex: 0x4c000834,
-                cxx_double_complex: 0x4c001035,
-                cxx_long_double_complex: 0x4c002036,
-                // MAXLOC/MINLOC pair datatypes.
-                float_int: 0x8c000000,
-                double_int: 0x8c000001,
-                long_int: 0x8c000002,
-                two_int: 0x4c000816,
-                short_int: 0x8c000003,
-                long_double_int: 0x8c000004,
-                // Fortran datatypes.
-                integer: 0x4c00041b,
-                integer1: 0x4c00012d,
-                integer2: 0x4c00022f,
-                integer4: 0x4c000430,
-                integer8: 0x4c000831,
-                real: 0x4c00041c,
-                real4: 0x4c000427,
-                real8: 0x4c000829,
-                double_precision: 0x4c00081f,
-                complex: 0x4c00081e,
-                complex8: 0x4c000828,
-                complex16: 0x4c00102a,
-                double_complex: 0x4c001022,
-                logical: 0x4c00041d,
-                character: 0x4c00011a,
-                two_integer: 0x4c000820,
-                two_real: 0x4c000821,
-                two_double_precision: 0x4c001023,
-                real16: 0x4c00102b,
-                complex32: 0x4c00202c,
-                // Predefined reduction ops.
-                op_prod: 0x58000004,
-                op_land: 0x58000005,
-                op_band: 0x58000006,
-                op_lor: 0x58000007,
-                op_bor: 0x58000008,
-                op_lxor: 0x58000009,
-                op_bxor: 0x5800000a,
-                op_minloc: 0x5800000b,
-                op_maxloc: 0x5800000c,
-                status_offsets: MPICH_STATUS.offsets,
-                status_size: MPICH_STATUS.size,
-            },
-            Family::StandardAbi => Consts {
-                comm_world: 0x101,
-                comm_self: 0x102,
-                comm_null: 0x100,
-                datatype_null: 0x200,
-                info_null: 0x130,
-                message_null: 0x128,
-                message_no_proc: 0x129,
-                request_null: 0x180,
-                group_null: 0x108,
-                group_empty: 0x109,
-                errors_are_fatal: 0x141,
-                errors_return: 0x143,
-                // `((MPI_File)0x00000118)` in `mpi-forum/mpi-abi-stubs` `d224b2bf` `mpi.h` (L77).
-                file_null: 0x118,
-                // `((MPI_Status*)0)`: header only, no lane. `mpi-forum/mpi-abi-stubs` `d224b2bf` `mpi.h`
-                // L280-281.
-                status_ignore: 0,
-                in_place: 1,
-                unweighted: 10,
-                weights_empty: 11,
-                any_source: -1,
-                any_tag: -2,
-                proc_null: -3,
-                // Standard ABI `d224b2bf` `mpi.h` L327: `MPI_ROOT = -4`.
-                root: -4,
-                undefined: -32766,
-                thread_single: 0,
-                thread_funneled: 1024,
-                thread_serialized: 2048,
-                thread_multiple: 4096,
-                tag_ub: 501,
-                appnum: 505,
-                universe_size: 507,
-                // `mpi-forum/mpi-abi-stubs` `d224b2bf` `mpi.h` (L302-L310, L407-L413); the same
-                // values as `src/binding/abi/mpi_abi.h` at MPICH tag `v5.0.0`.
-                mode_create: 2,
-                mode_rdonly: 16,
-                mode_rdwr: 32,
-                mode_excl: 8,
-                mode_delete_on_close: 4,
-                mode_append: 1,
-                seek_set: 403,
-                seek_cur: 401,
-                seek_end: 402,
-                ident: 201,
-                congruent: 202,
-                similar: 203,
-                unequal: 204,
-                cart: 211,
-                graph: 212,
-                dist_graph: 213,
-                comm_type_shared: 221,
-                // Standard ABI `d224b2bf` `mpi.h` L297: the literal 512.
-                bsend_overhead: 512,
-                max_processor_name: 256,
-                max_library_version_string: 8192,
-                err_access: 20,
-                err_amode: 21,
-                err_arg: 13,
-                err_assert: 22,
-                err_bad_file: 23,
-                err_base: 24,
-                err_buffer: 1,
-                err_comm: 5,
-                err_conversion: 25,
-                err_count: 2,
-                err_dims: 12,
-                err_disp: 26,
-                err_dup_datarep: 27,
-                err_file: 30,
-                err_file_exists: 28,
-                err_file_in_use: 29,
-                err_group: 9,
-                err_info: 34,
-                err_info_key: 31,
-                err_info_nokey: 32,
-                err_info_value: 33,
-                err_intern: 17,
-                err_in_status: 19,
-                err_io: 35,
-                err_keyval: 36,
-                err_lastcode: 16383,
-                err_locktype: 37,
-                err_name: 38,
-                err_not_same: 40,
-                err_no_mem: 39,
-                err_no_space: 41,
-                err_no_such_file: 42,
-                err_op: 10,
-                err_other: 16,
-                err_pending: 18,
-                err_port: 43,
-                err_quota: 44,
-                err_rank: 6,
-                err_read_only: 45,
-                err_request: 7,
-                err_rma_attach: 46,
-                err_rma_conflict: 47,
-                err_rma_flavor: 57,
-                err_rma_range: 48,
-                err_rma_shared: 49,
-                err_rma_sync: 50,
-                err_root: 8,
-                err_service: 51,
-                err_size: 52,
-                err_spawn: 53,
-                err_tag: 4,
-                err_topology: 11,
-                err_truncate: 15,
-                err_type: 3,
-                err_unknown: 14,
-                err_unsupported_datarep: 54,
-                err_unsupported_operation: 55,
-                err_win: 56,
-                host: 503,
-                io: 502,
-                wtime_is_global: 504,
-                lastusedcode: 506,
-                typeclass_integer: 192,
-                typeclass_real: 193,
-                typeclass_complex: 194,
-                combiner_named: 101,
-                byte: 0x247,
-                int8_t: 0x240,
-                int16_t: 0x248,
-                int32_t: 0x250,
-                int64_t: 0x258,
-                uint8_t: 0x241,
-                uint16_t: 0x249,
-                uint32_t: 0x251,
-                uint64_t: 0x259,
-                float: 0x210,
-                double: 0x214,
-                c_bool: 0x238,
-                op_sum: 0x21,
-                op_min: 0x22,
-                op_max: 0x23,
-                // C datatypes.
-                char: 0x243,
-                signed_char: 0x244,
-                unsigned_char: 0x245,
-                short: 0x208,
-                unsigned_short: 0x20c,
-                int: 0x209,
-                unsigned: 0x20d,
-                long: 0x20a,
-                unsigned_long: 0x20e,
-                long_long_int: 0x20b,
-                unsigned_long_long: 0x20f,
-                long_double: 0x220,
-                wchar: 0x23c,
-                packed: 0x207,
-                aint: 0x201,
-                count: 0x202,
-                offset: 0x203,
-                c_float_complex: 0x212,
-                c_double_complex: 0x216,
-                c_long_double_complex: 0x224,
-                cxx_bool: 0x239,
-                cxx_float_complex: 0x213,
-                cxx_double_complex: 0x217,
-                cxx_long_double_complex: 0x225,
-                // MAXLOC/MINLOC pair datatypes.
-                float_int: 0x228,
-                double_int: 0x229,
-                long_int: 0x22a,
-                two_int: 0x22b,
-                short_int: 0x22c,
-                long_double_int: 0x22d,
-                // Fortran datatypes.
-                integer: 0x219,
-                integer1: 0x2c1,
-                integer2: 0x2c9,
-                integer4: 0x2d1,
-                integer8: 0x2d9,
-                real: 0x21a,
-                real4: 0x2d2,
-                real8: 0x2da,
-                double_precision: 0x21c,
-                complex: 0x21b,
-                complex8: 0x2db,
-                complex16: 0x2e3,
-                double_complex: 0x21d,
-                logical: 0x218,
-                character: 0x21e,
-                two_integer: 0x232,
-                two_real: 0x230,
-                two_double_precision: 0x231,
-                real16: 0x2e2,
-                complex32: 0x2eb,
-                // Predefined reduction ops.
-                op_prod: 0x24,
-                op_land: 0x30,
-                op_band: 0x28,
-                op_lor: 0x31,
-                op_bor: 0x29,
-                op_lxor: 0x32,
-                op_bxor: 0x2a,
-                op_minloc: 0x38,
-                op_maxloc: 0x39,
-                status_offsets: STANDARD_ABI_STATUS.offsets,
-                status_size: STANDARD_ABI_STATUS.size,
-            },
-            Family::OpenMpi => Consts {
-                comm_world: addr("ompi_mpi_comm_world"),
-                comm_self: addr("ompi_mpi_comm_self"),
-                comm_null: addr("ompi_mpi_comm_null"),
-                datatype_null: addr("ompi_mpi_datatype_null"),
-                info_null: addr("ompi_mpi_info_null"),
-                message_null: addr("ompi_message_null"),
-                message_no_proc: addr("ompi_message_no_proc"),
-                request_null: addr("ompi_request_null"),
-                group_null: addr("ompi_mpi_group_null"),
-                group_empty: addr("ompi_mpi_group_empty"),
-                errors_are_fatal: addr("ompi_mpi_errors_are_fatal"),
-                errors_return: addr("ompi_mpi_errors_return"),
-                // `MPI_FILE_NULL` is `&ompi_mpi_file_null`, defined unconditionally in
-                // `ompi/file/file.c` (tags `v4.1.6` L48 and `v5.0.10` L50), so the eager lookup
-                // is safe.
-                file_null: addr("ompi_mpi_file_null"),
-                // `((MPI_Status *) 0)`: Open MPI `v5.0.10` `ompi/include/mpi.h.in` L934-935.
-                status_ignore: 0,
-                in_place: 1,
-                unweighted: 2,
-                weights_empty: 3,
-                any_source: -1,
-                any_tag: -1,
-                proc_null: -2,
-                // Open MPI `v5.0.10` `ompi/include/mpi.h.in` L536: `MPI_ROOT -4`.
-                root: -4,
-                undefined: -32766,
-                thread_single: 0,
-                thread_funneled: 1,
-                thread_serialized: 2,
-                thread_multiple: 3,
-                // Attribute keys are the enum order of `mpi.h.in`: TAG_UB, HOST, IO,
-                // WTIME_IS_GLOBAL, APPNUM, LASTUSEDCODE, UNIVERSE_SIZE.
-                tag_ub: 0,
-                appnum: 4,
-                universe_size: 6,
-                // `open-mpi/ompi` tag `v5.0.10`, `ompi/include/mpi.h.in` (L588-L602): literals,
-                // the same as MPICH's ROMIO.
-                mode_create: 1,
-                mode_rdonly: 2,
-                mode_rdwr: 8,
-                mode_excl: 64,
-                mode_delete_on_close: 16,
-                mode_append: 128,
-                seek_set: 600,
-                seek_cur: 602,
-                seek_end: 604,
-                ident: 0,
-                congruent: 1,
-                similar: 2,
-                unequal: 3,
-                cart: 1,
-                graph: 2,
-                dist_graph: 3,
-                comm_type_shared: 0,
-                // Open MPI `v5.0.10` `ompi/include/mpi.h.in` L555: the literal 128.
-                bsend_overhead: 128,
-                max_processor_name: 256,
-                max_library_version_string: 256,
-                err_access: 20,
-                err_amode: 21,
-                err_arg: 13,
-                err_assert: 22,
-                err_bad_file: 23,
-                err_base: 24,
-                err_buffer: 1,
-                err_comm: 5,
-                err_conversion: 25,
-                err_count: 2,
-                err_dims: 12,
-                err_disp: 26,
-                err_dup_datarep: 27,
-                err_file: 30,
-                err_file_exists: 28,
-                err_file_in_use: 29,
-                err_group: 9,
-                err_info: 34,
-                err_info_key: 31,
-                err_info_nokey: 32,
-                err_info_value: 33,
-                err_intern: 17,
-                err_in_status: 18,
-                err_io: 35,
-                err_keyval: 36,
-                err_lastcode: 92,
-                err_locktype: 37,
-                err_name: 38,
-                err_not_same: 40,
-                err_no_mem: 39,
-                err_no_space: 41,
-                err_no_such_file: 42,
-                err_op: 10,
-                err_other: 16,
-                err_pending: 19,
-                err_port: 43,
-                err_quota: 44,
-                err_rank: 6,
-                err_read_only: 45,
-                err_request: 7,
-                err_rma_attach: 69,
-                err_rma_conflict: 46,
-                err_rma_flavor: 70,
-                err_rma_range: 68,
-                err_rma_shared: 71,
-                err_rma_sync: 47,
-                err_root: 8,
-                err_service: 48,
-                err_size: 49,
-                err_spawn: 50,
-                err_tag: 4,
-                err_topology: 11,
-                err_truncate: 15,
-                err_type: 3,
-                err_unknown: 14,
-                err_unsupported_datarep: 51,
-                err_unsupported_operation: 52,
-                err_win: 53,
-                host: 1,
-                io: 2,
-                wtime_is_global: 3,
-                lastusedcode: 5,
-                typeclass_integer: 1,
-                typeclass_real: 2,
-                typeclass_complex: 3,
-                combiner_named: 0,
-                byte: addr("ompi_mpi_byte"),
-                int8_t: addr("ompi_mpi_int8_t"),
-                int16_t: addr("ompi_mpi_int16_t"),
-                int32_t: addr("ompi_mpi_int32_t"),
-                int64_t: addr("ompi_mpi_int64_t"),
-                uint8_t: addr("ompi_mpi_uint8_t"),
-                uint16_t: addr("ompi_mpi_uint16_t"),
-                uint32_t: addr("ompi_mpi_uint32_t"),
-                uint64_t: addr("ompi_mpi_uint64_t"),
-                float: addr("ompi_mpi_float"),
-                double: addr("ompi_mpi_double"),
-                c_bool: addr("ompi_mpi_c_bool"),
-                op_min: addr("ompi_mpi_op_min"),
-                op_max: addr("ompi_mpi_op_max"),
-                op_sum: addr("ompi_mpi_op_sum"),
-                // C datatypes.
-                char: addr("ompi_mpi_char"),
-                signed_char: addr("ompi_mpi_signed_char"),
-                unsigned_char: addr("ompi_mpi_unsigned_char"),
-                short: addr("ompi_mpi_short"),
-                unsigned_short: addr("ompi_mpi_unsigned_short"),
-                int: addr("ompi_mpi_int"),
-                unsigned: addr("ompi_mpi_unsigned"),
-                long: addr("ompi_mpi_long"),
-                unsigned_long: addr("ompi_mpi_unsigned_long"),
-                long_long_int: addr("ompi_mpi_long_long_int"),
-                unsigned_long_long: addr("ompi_mpi_unsigned_long_long"),
-                long_double: addr("ompi_mpi_long_double"),
-                wchar: addr("ompi_mpi_wchar"),
-                packed: addr("ompi_mpi_packed"),
-                aint: addr("ompi_mpi_aint"),
-                count: addr("ompi_mpi_count"),
-                offset: addr("ompi_mpi_offset"),
-                c_float_complex: addr("ompi_mpi_c_float_complex"),
-                c_double_complex: addr("ompi_mpi_c_double_complex"),
-                c_long_double_complex: addr("ompi_mpi_c_long_double_complex"),
-                cxx_bool: addr("ompi_mpi_cxx_bool"),
-                cxx_float_complex: addr("ompi_mpi_cxx_cplex"),
-                cxx_double_complex: addr("ompi_mpi_cxx_dblcplex"),
-                cxx_long_double_complex: addr("ompi_mpi_cxx_ldblcplex"),
-                // MAXLOC/MINLOC pair datatypes.
-                float_int: addr("ompi_mpi_float_int"),
-                double_int: addr("ompi_mpi_double_int"),
-                long_int: addr("ompi_mpi_long_int"),
-                two_int: addr("ompi_mpi_2int"),
-                short_int: addr("ompi_mpi_short_int"),
-                long_double_int: addr("ompi_mpi_longdbl_int"),
-                // Fortran datatypes.
-                integer: addr("ompi_mpi_integer"),
-                integer1: addr("ompi_mpi_integer1"),
-                integer2: addr("ompi_mpi_integer2"),
-                integer4: addr("ompi_mpi_integer4"),
-                integer8: addr("ompi_mpi_integer8"),
-                real: addr("ompi_mpi_real"),
-                real4: addr("ompi_mpi_real4"),
-                real8: addr("ompi_mpi_real8"),
-                double_precision: addr("ompi_mpi_dblprec"),
-                complex: addr("ompi_mpi_cplex"),
-                complex8: addr("ompi_mpi_complex8"),
-                complex16: addr("ompi_mpi_complex16"),
-                double_complex: addr("ompi_mpi_dblcplex"),
-                logical: addr("ompi_mpi_logical"),
-                character: addr("ompi_mpi_character"),
-                two_integer: addr("ompi_mpi_2integer"),
-                two_real: addr("ompi_mpi_2real"),
-                two_double_precision: addr("ompi_mpi_2dblprec"),
-                real16: addr("ompi_mpi_real16"),
-                complex32: addr("ompi_mpi_complex32"),
-                // Predefined reduction ops.
-                op_prod: addr("ompi_mpi_op_prod"),
-                op_land: addr("ompi_mpi_op_land"),
-                op_band: addr("ompi_mpi_op_band"),
-                op_lor: addr("ompi_mpi_op_lor"),
-                op_bor: addr("ompi_mpi_op_bor"),
-                op_lxor: addr("ompi_mpi_op_lxor"),
-                op_bxor: addr("ompi_mpi_op_bxor"),
-                op_minloc: addr("ompi_mpi_op_minloc"),
-                op_maxloc: addr("ompi_mpi_op_maxloc"),
-                status_offsets: OPEN_MPI_STATUS.offsets,
-                status_size: OPEN_MPI_STATUS.size,
-            },
-        }
-    }
-
     /// MPICH only: set `unweighted` and `weights_empty` to the pointer values stored in the
     /// library's `MPI_UNWEIGHTED` and `MPI_WEIGHTS_EMPTY` variables (`extern int * const`);
     /// `addr` resolves a symbol to its address, or 0 when it is missing (the field then stays 0
