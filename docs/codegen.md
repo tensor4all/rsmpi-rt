@@ -99,7 +99,11 @@ The integer-count datatype constructors (scenario `derived_datatypes`) are gener
 leaves the handle as it is, free sets it to `MPI_DATATYPE_NULL`). The five combiners they report
 (`RSMPI_COMBINER_DUP`, `_CONTIGUOUS`, `_VECTOR`, `_INDEXED` and `_INDEXED_BLOCK`) are rows of `consts.rs`; Open MPI declares
 its combiners as an enum without initialisers, so the value in the row is the enumerator's ordinal, as the comment above
-the rows says. The byte-displacement constructors and `MPI_Type_create_struct` stay stubs.
+the rows says. `MPI_Type_create_hvector`, `MPI_Type_create_hindexed`, `MPI_Type_create_hindexed_block` and
+`MPI_Type_create_resized` (MPI-4.1 sections 5.1.2 and 5.1.7) are `ho` entries too; their `MPI_Aint` arguments put them in
+the `width` bucket, which the allowlist opens like the others, and `RSMPI_COMBINER_HVECTOR`, `_HINDEXED`,
+`_HINDEXED_BLOCK` and `_RESIZED` are rows of `consts.rs`. The standard ABI numbers `HINDEXED_BLOCK` before `STRUCT`,
+unlike the MPICH and Open MPI enums, so the rows carry values, not an order. `MPI_Type_create_struct` stays a stub.
 The calls that complete several requests are hand-written too (scenario `status_arrays`): `MPI_Waitall`,
 `MPI_Testall`, `MPI_Waitsome`, `MPI_Testsome`, `MPI_Waitany` and `MPI_Testany`. The neutral `MPI_Status` has a
 stride of 80 bytes and the families' `MPI_Status` 20 (MPICH), 24 (Open MPI) and 32 (standard ABI), the value
