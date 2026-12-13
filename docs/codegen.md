@@ -92,6 +92,14 @@ The inter-communicator calls (scenario `intercomm`) are generated entries of `OU
 from before the allowlist grew). `RSMPI_ROOT` is a per-family table value (`Consts::root`): the integer literal -3 in
 MPICH and -4 in Open MPI and in the standard ABI, with the header lines cited in the row of `consts.rs`.
 The spawn and connect/accept calls stay stubs.
+
+The integer-count datatype constructors (scenario `derived_datatypes`) are generated entries of `OUT_HANDLE_KINDS`:
+`MPI_Type_contiguous`, `MPI_Type_vector`, `MPI_Type_indexed`, `MPI_Type_create_indexed_block` and `MPI_Type_dup` are `ho`
+(each only writes its new handle), and `MPI_Type_commit` and `MPI_Type_free` are `hio` (MPI-4.1 section 5.1.9: commit
+leaves the handle as it is, free sets it to `MPI_DATATYPE_NULL`). The five combiners they report
+(`RSMPI_COMBINER_DUP`, `_CONTIGUOUS`, `_VECTOR`, `_INDEXED` and `_INDEXED_BLOCK`) are rows of `consts.rs`; Open MPI declares
+its combiners as an enum without initialisers, so the value in the row is the enumerator's ordinal, as the comment above
+the rows says. The byte-displacement constructors and `MPI_Type_create_struct` stay stubs.
 The calls that complete several requests are hand-written too (scenario `status_arrays`): `MPI_Waitall`,
 `MPI_Testall`, `MPI_Waitsome`, `MPI_Testsome`, `MPI_Waitany` and `MPI_Testany`. The neutral `MPI_Status` has a
 stride of 80 bytes and the families' `MPI_Status` 20 (MPICH), 24 (Open MPI) and 32 (standard ABI), the value

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+`UserDatatype` and `UncommittedUserDatatype` work under `mpi-native-sys-backend` for the integer-count constructors
+(`contiguous`, `vector`, `indexed` and `indexed_block`), for `Clone` (`MPI_Type_dup`) and for `Drop`
+(`MPI_Type_free`), as does `commit`: the seven calls are generated thunks, and `RSMPI_COMBINER_DUP`, `_CONTIGUOUS`,
+`_VECTOR`, `_INDEXED` and `_INDEXED_BLOCK` (with their `_fn` twins) are carried. The new scenario `derived_datatypes`
+sends each layout around a ring, checks sizes, extents and envelopes, and reaches the pack family
+(`MPI_Pack`, `MPI_Pack_external` with `external32`, and their inverses) for the first time. The byte-displacement
+constructors (`heterogeneous_*`) and `structured` still panic and follow in later changes.
+
 `RSMPI_ERRHANDLER_NULL` and `RSMPI_INFO_ENV` (with their `_fn` twins) are carried: the first two new rows of the
 constants table, no longer stubs. The `out_handles` scenario checks that `MPI_Errhandler_free` leaves
 `RSMPI_ERRHANDLER_NULL()` in the handle, and that `MPI_Info_get_nkeys` and `MPI_Info_dup` accept `RSMPI_INFO_ENV()`

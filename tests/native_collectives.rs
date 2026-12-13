@@ -128,6 +128,7 @@ const SCENARIOS: &[(&str, Scenario)] = &[
     ("attribute_keys", attribute_keys),
     ("type_match_size", type_match_size),
     ("combiner_named", combiner_named),
+    ("derived_datatypes", derived_datatypes),
     ("all_reduce_long_double", all_reduce_long_double),
     ("nonblocking_collectives", nonblocking_collectives),
 ];
@@ -6557,6 +6558,442 @@ fn combiner_named(_comm: &SimpleCommunicator) {
         assert_eq!(combiner, ffi::RSMPI_COMBINER_NAMED(), "{name}: combiner");
         assert_eq!((ints, addrs, types), (0, 0, 0), "{name}: envelope counts");
     }
+}
+
+/// The name `MPI_Type_get_name` returns for `datatype`.
+fn type_name_of(datatype: ffi::MPI_Datatype) -> String {
+    let mut buffer = [0 as c_char; ffi::RSMPI_MAX_OBJECT_NAME];
+    let mut length: c_int = -1;
+    check(
+        unsafe { ffi::MPI_Type_get_name(datatype, buffer.as_mut_ptr(), &mut length) },
+        "MPI_Type_get_name",
+    );
+    let name = unsafe { CStr::from_ptr(buffer.as_ptr()) }
+        .to_str()
+        .unwrap_or("<not UTF-8>")
+        .to_owned();
+    assert_eq!(length as usize, name.len(), "name length");
+    name
+}
+
+/// `(size, lb, extent)` of `datatype` in bytes, as `i64`, from `MPI_Type_size`,
+/// `MPI_Type_get_extent`, `MPI_Type_size_x` and `MPI_Type_get_extent_x`. The two forms must agree.
+fn type_layout_of(datatype: ffi::MPI_Datatype, what: &str) -> (i64, i64, i64) {
+    let mut size: Count = -1;
+    check(
+        unsafe { ffi::MPI_Type_size(datatype, &mut size) },
+        "MPI_Type_size",
+    );
+    let (mut lb, mut extent): (ffi::MPI_Aint, ffi::MPI_Aint) = (-1, -1);
+    check(
+        unsafe { ffi::MPI_Type_get_extent(datatype, &mut lb, &mut extent) },
+        "MPI_Type_get_extent",
+    );
+    let mut size_x: ffi::MPI_Count = -1;
+    check(
+        unsafe { ffi::MPI_Type_size_x(datatype, &mut size_x) },
+        "MPI_Type_size_x",
+    );
+    let (mut lb_x, mut extent_x): (ffi::MPI_Count, ffi::MPI_Count) = (-1, -1);
+    check(
+        unsafe { ffi::MPI_Type_get_extent_x(datatype, &mut lb_x, &mut extent_x) },
+        "MPI_Type_get_extent_x",
+    );
+    let (size, lb, extent) = (size as i64, lb as i64, extent as i64);
+    assert_eq!(
+        size_x as i64, size,
+        "{what}: MPI_Type_size_x against MPI_Type_size"
+    );
+    assert_eq!(
+        (lb_x, extent_x),
+        (lb, extent),
+        "{what}: MPI_Type_get_extent_x against MPI_Type_get_extent"
+    );
+    (size, lb, extent)
+}
+
+/// `MPI_Type_get_envelope` of `datatype` as `(combiner, ni, na, nd)`.
+fn type_envelope_of(datatype: ffi::MPI_Datatype) -> (Count, Count, Count, Count) {
+    let (mut ints, mut addrs, mut types, mut combiner): (Count, Count, Count, Count) =
+        (-1, -1, -1, -1);
+    check(
+        unsafe {
+            ffi::MPI_Type_get_envelope(datatype, &mut ints, &mut addrs, &mut types, &mut combiner)
+        },
+        "MPI_Type_get_envelope",
+    );
+    (combiner, ints, addrs, types)
+}
+
+/// Sends one instance of `datatype` over `source` to the next rank and receives the previous
+/// rank's message as `received_len` contiguous `i32` (the type signature of the message).
+fn derived_ring_exchange<D: Datatype>(
+    comm: &SimpleCommunicator,
+    source: &[i32],
+    datatype: &D,
+    received_len: usize,
+) -> Vec<i32> {
+    let size = comm.size();
+    let rank = comm.rank();
+    let mut received = vec![-1i32; received_len];
+    // SAFETY: every layout of the scenario stays inside the `source` array.
+    let view = unsafe { mpi::datatype::View::with_count_and_datatype(source, 1, datatype) };
+    mpi::point_to_point::send_receive_into(
+        &view,
+        &comm.process_at_rank((rank + 1) % size),
+        &mut received[..],
+        &comm.process_at_rank((rank + size - 1) % size),
+    );
+    received
+}
+
+/// The scenario `derived_datatypes`: the integer-count constructors, `dup`, `commit` and `free`,
+/// and the pack family on a derived datatype.
+///
+/// Section numbers are those of MPI-4.1: 5.1.2 (constructors), 5.1.7 (extent and bounds), 5.1.9
+/// (commit and free), 5.1.10 (`MPI_Type_dup`), 5.1.13 (decoding), 5.2 and 5.3 (pack and
+/// canonical pack), 7.8 (names) and 14.5.2 (`external32`). The data checks go around a ring with
+/// `MPI_Sendrecv` (the safe `send_receive_into`): rank `r` sends to `r + 1` and receives from
+/// `r - 1`, and a source value is `1000 * source_rank + index`, so a value that came from the
+/// wrong peer or the wrong element differs. Every datatype is freed: through `Drop` for the safe
+/// ones, through `MPI_Type_free` for the raw ones.
+fn derived_datatypes(comm: &SimpleCommunicator) {
+    use mpi::datatype::{DatatypeRef, UserDatatype};
+
+    let size = comm.size();
+    let rank = comm.rank();
+    if size < 2 {
+        // The ring needs a second rank; a send to oneself is not guaranteed to complete.
+        if rank == 0 {
+            println!("rank 0: derived_datatypes: NOT EXERCISED: needs at least 2 ranks");
+        }
+        return;
+    }
+    // `1000 * rank + index` stays below `i32::MAX` and identifies the rank uniquely as long as
+    // the index is below 1000.
+    assert!(size < 1000, "the scenario encodes the rank in 1000 * rank");
+    let previous = (rank + size - 1) % size;
+    let int = i32::equivalent_datatype();
+    let int_raw = int.as_raw();
+    let null = ffi::RSMPI_DATATYPE_NULL();
+
+    // What this rank sends: 16 elements, more than any layout below reaches.
+    let source: Vec<i32> = (0..16).map(|index| 1000 * rank + index).collect();
+    // What `previous` sent, at the given element indices of its source array.
+    let from_previous = |elements: &[i32]| -> Vec<i32> {
+        elements
+            .iter()
+            .map(|index| 1000 * previous + index)
+            .collect()
+    };
+    // One layout: the datatype, the element indices of the type map in order, and `(size, lb,
+    // extent)` in bytes. Sizes and extents are `i64` arithmetic on the 4-byte element: the size is
+    // the number of elements times 4; the lower bound is the smallest displacement times 4 and
+    // the upper bound the largest displacement plus its block length times 4 (MPI-4.1 section
+    // 5.1.7, with no explicit markers), and the extent is `ub - lb`.
+    let elem: i64 = 4;
+    type Layout = (&'static str, UserDatatype, Vec<i32>, (i64, i64, i64));
+    let layouts: Vec<Layout> = vec![
+        (
+            // 3 blocks of 2, 4 apart: elements 0 1, 4 5, 8 9. ub = ((3 - 1) * 4 + 2) elements.
+            "vector(3, 2, 4)",
+            UserDatatype::vector(3, 2, 4, &int),
+            vec![0, 1, 4, 5, 8, 9],
+            (3 * 2 * elem, 0, ((3 - 1) * 4 + 2) * elem),
+        ),
+        (
+            "contiguous(5)",
+            UserDatatype::contiguous(5, &int),
+            vec![0, 1, 2, 3, 4],
+            (5 * elem, 0, 5 * elem),
+        ),
+        (
+            // Blocks in the order given, not sorted: 2 at 5, 1 at 0, 3 at 9. lb 0, ub (9 + 3).
+            "indexed([2, 1, 3], [5, 0, 9])",
+            UserDatatype::indexed(&[2, 1, 3], &[5, 0, 9], &int),
+            vec![5, 6, 0, 9, 10, 11],
+            ((2 + 1 + 3) * elem, 0, (9 + 3) * elem),
+        ),
+        (
+            // 2 per block at 6 and 1. lb is the smallest displacement (1) times 4; ub is (6 + 2)
+            // times 4, so the extent is ub - lb = (8 - 1) * 4.
+            "indexed_block(2, [6, 1])",
+            UserDatatype::indexed_block(2, &[6, 1], &int),
+            vec![6, 7, 1, 2],
+            (2 * 2 * elem, elem, (6 + 2 - 1) * elem),
+        ),
+    ];
+    for (name, datatype, elements, expected) in &layouts {
+        assert_eq!(
+            derived_ring_exchange(comm, &source, datatype, elements.len()),
+            from_previous(elements),
+            "{name}: received values"
+        );
+        assert_eq!(
+            type_layout_of(datatype.as_raw(), name),
+            *expected,
+            "{name}: (size, lb, extent)"
+        );
+    }
+    // The first layout is the vector, used again below.
+    let vector = &layouts[0].1;
+    let vector_elements = &layouts[0].2;
+
+    // `dup` through the safe `.dup()`. MPI-4.1 section 7.8 (`MPI_TYPE_GET_NAME`): `type_name` is
+    // "the name previously stored on the datatype, or an empty string if no such name exists",
+    // so a derived type that was never named has the empty name. Naming the dup through raw
+    // `ffi` must leave the original alone: a dup that handed back the original's handle would
+    // rename the original. The name is checked before the envelope, the layout and the data, which
+    // such a dup would pass or fail for unrelated reasons.
+    let duplicate = vector.dup();
+    let dup_name = CString::new("rsmpi-dup").expect("no interior NUL");
+    check(
+        unsafe { ffi::MPI_Type_set_name(duplicate.as_raw(), dup_name.as_ptr()) },
+        "MPI_Type_set_name",
+    );
+    assert_eq!(
+        type_name_of(duplicate.as_raw()),
+        "rsmpi-dup",
+        "name of the dup"
+    );
+    assert_eq!(type_name_of(vector.as_raw()), "", "name of the original");
+    assert_ne!(duplicate.as_raw(), vector.as_raw(), "dup has a new handle");
+    let (combiner, ints, addrs, types) = type_envelope_of(duplicate.as_raw());
+    assert_eq!(combiner, ffi::RSMPI_COMBINER_DUP(), "dup: combiner");
+    assert_eq!((ints, addrs, types), (0, 0, 1), "dup: envelope counts");
+    assert_eq!(
+        type_layout_of(duplicate.as_raw(), "dup"),
+        type_layout_of(vector.as_raw(), "original"),
+        "dup: (size, lb, extent) equal the original's"
+    );
+    assert_eq!(
+        derived_ring_exchange(comm, &source, &duplicate, vector_elements.len()),
+        derived_ring_exchange(comm, &source, vector, vector_elements.len()),
+        "dup: data equal the original's"
+    );
+    drop(duplicate);
+
+    // Raw `MPI_Type_commit` and `MPI_Type_free` (section 5.1.9): commit leaves the handle as it
+    // is, free sets it to `MPI_DATATYPE_NULL`.
+    {
+        let mut handle = null;
+        check(
+            unsafe { ffi::MPI_Type_contiguous(3, int_raw, &mut handle) },
+            "MPI_Type_contiguous",
+        );
+        assert_ne!(handle, null, "MPI_Type_contiguous wrote a handle");
+        let uncommitted = handle;
+        check(
+            unsafe { ffi::MPI_Type_commit(&mut handle) },
+            "MPI_Type_commit",
+        );
+        assert_eq!(
+            handle, uncommitted,
+            "MPI_Type_commit leaves the handle alone"
+        );
+        // SAFETY: the handle stays valid until the `MPI_Type_free` below.
+        let committed = unsafe { DatatypeRef::from_raw(handle) };
+        assert_eq!(
+            derived_ring_exchange(comm, &source, &committed, 3),
+            from_previous(&[0, 1, 2]),
+            "the committed raw type sends"
+        );
+        assert_ne!(handle, null, "the handle is live before MPI_Type_free");
+        check(unsafe { ffi::MPI_Type_free(&mut handle) }, "MPI_Type_free");
+        assert_eq!(
+            handle, null,
+            "MPI_Type_free sets the handle to MPI_DATATYPE_NULL"
+        );
+    }
+
+    // `combiners_of_every_constructor`: every constructor of the scenario reports its combiner and
+    // the envelope counts. The counts are MPI-4.1 section 5.1.13, which lists per combiner:
+    //   MPI_COMBINER_DUP            ni = 0,           na = 0, nd = 1
+    //   MPI_COMBINER_CONTIGUOUS     ni = 1,           na = 0, nd = 1
+    //   MPI_COMBINER_VECTOR         ni = 3,           na = 0, nd = 1
+    //   MPI_COMBINER_INDEXED        ni = 2 * count + 1, na = 0, nd = 1
+    //   MPI_COMBINER_INDEXED_BLOCK  ni = count + 2,   na = 0, nd = 1
+    // `count` is the constructor's own `count` argument. Later constructors append rows.
+    type Combiner = (
+        &'static str,
+        fn() -> UserDatatype,
+        fn() -> c_int,
+        (Count, Count, Count),
+    );
+    let combiners: Vec<Combiner> = vec![
+        (
+            "dup",
+            || UserDatatype::vector(3, 2, 4, &i32::equivalent_datatype()).dup(),
+            ffi::RSMPI_COMBINER_DUP,
+            (0, 0, 1),
+        ),
+        (
+            "contiguous",
+            || UserDatatype::contiguous(5, &i32::equivalent_datatype()),
+            ffi::RSMPI_COMBINER_CONTIGUOUS,
+            (1, 0, 1),
+        ),
+        (
+            "vector",
+            || UserDatatype::vector(3, 2, 4, &i32::equivalent_datatype()),
+            ffi::RSMPI_COMBINER_VECTOR,
+            (3, 0, 1),
+        ),
+        (
+            // count = 3 blocks.
+            "indexed",
+            || UserDatatype::indexed(&[2, 1, 3], &[5, 0, 9], &i32::equivalent_datatype()),
+            ffi::RSMPI_COMBINER_INDEXED,
+            (2 * 3 + 1, 0, 1),
+        ),
+        (
+            // count = 2 blocks.
+            "indexed_block",
+            || UserDatatype::indexed_block(2, &[6, 1], &i32::equivalent_datatype()),
+            ffi::RSMPI_COMBINER_INDEXED_BLOCK,
+            (2 + 2, 0, 1),
+        ),
+    ];
+    for (name, make, combiner, counts) in &combiners {
+        let datatype = make();
+        let (found, ints, addrs, types) = type_envelope_of(datatype.as_raw());
+        assert_eq!(found, combiner(), "{name}: combiner");
+        assert_eq!((ints, addrs, types), *counts, "{name}: envelope counts");
+    }
+    // The accessors are pairwise distinct (the combiner of a predefined type included), so a row
+    // that repeats another one's value cannot pass.
+    let mut seen: Vec<(&str, c_int)> = vec![("named", ffi::RSMPI_COMBINER_NAMED())];
+    seen.extend(
+        combiners
+            .iter()
+            .map(|(name, _, accessor, _)| (*name, accessor())),
+    );
+    for (i, (first, first_value)) in seen.iter().enumerate() {
+        for (second, second_value) in &seen[i + 1..] {
+            assert_ne!(
+                first_value, second_value,
+                "RSMPI_COMBINER accessors of {first} and {second} are equal"
+            );
+        }
+    }
+
+    // The pack family on the vector (MPI-4.1 section 5.2): the packed bytes are
+    // implementation-defined, so only the round trip is checked, as 6 contiguous `i32`.
+    let comm_raw = comm.as_raw();
+    // This rank's own values at the vector's element indices, in type-map order.
+    let own_values: Vec<i32> = vector_elements
+        .iter()
+        .map(|&index| source[index as usize])
+        .collect();
+    {
+        let mut upper_bound: Count = -1;
+        check(
+            unsafe { ffi::MPI_Pack_size(1, vector.as_raw(), comm_raw, &mut upper_bound) },
+            "MPI_Pack_size",
+        );
+        // MPI_PACK_SIZE "returns an upper bound on the increment in position" of one MPI_PACK.
+        assert!(upper_bound > 0, "MPI_Pack_size is positive");
+        let mut packed = vec![0u8; upper_bound as usize];
+        let mut position: Count = 0;
+        check(
+            unsafe {
+                ffi::MPI_Pack(
+                    source.as_ptr() as *const c_void,
+                    1,
+                    vector.as_raw(),
+                    packed.as_mut_ptr() as *mut c_void,
+                    upper_bound,
+                    &mut position,
+                    comm_raw,
+                )
+            },
+            "MPI_Pack",
+        );
+        assert!(
+            position > 0 && position <= upper_bound,
+            "pack position within the bound"
+        );
+        let mut unpacked = vec![-1i32; 6];
+        let mut read: Count = 0;
+        check(
+            unsafe {
+                ffi::MPI_Unpack(
+                    packed.as_ptr() as *const c_void,
+                    position,
+                    &mut read,
+                    unpacked.as_mut_ptr() as *mut c_void,
+                    6,
+                    int_raw,
+                    comm_raw,
+                )
+            },
+            "MPI_Unpack",
+        );
+        assert_eq!(unpacked, own_values, "MPI_Pack then MPI_Unpack as 6 i32");
+    }
+    // `external32` (MPI-4.1 section 14.5.2) is fixed: integers are two's complement big-endian,
+    // and MPI_INT32_T takes 4 bytes (Table 14.2). Section 5.3: MPI_PACK_EXTERNAL "read/write[s]
+    // data ... in the \"external32\" data format", and "the buffer will contain exactly the packed
+    // data, without headers". So the 6 values give 24 bytes, equal to their big-endian encoding.
+    {
+        let datarep = CString::new("external32").expect("no interior NUL");
+        let mut external_size: ffi::MPI_Aint = -1;
+        check(
+            unsafe {
+                ffi::MPI_Pack_external_size(
+                    datarep.as_ptr(),
+                    1,
+                    vector.as_raw(),
+                    &mut external_size,
+                )
+            },
+            "MPI_Pack_external_size",
+        );
+        assert_eq!(external_size as i64, 6 * 4, "external32 size of the vector");
+        let mut packed = vec![0u8; external_size as usize];
+        let mut position: ffi::MPI_Aint = 0;
+        check(
+            unsafe {
+                ffi::MPI_Pack_external(
+                    datarep.as_ptr(),
+                    source.as_ptr() as *const c_void,
+                    1,
+                    vector.as_raw(),
+                    packed.as_mut_ptr() as *mut c_void,
+                    external_size,
+                    &mut position,
+                )
+            },
+            "MPI_Pack_external",
+        );
+        assert_eq!(position as i64, 6 * 4, "external32 position after the pack");
+        let big_endian: Vec<u8> = own_values.iter().flat_map(|v| v.to_be_bytes()).collect();
+        assert_eq!(
+            packed, big_endian,
+            "external32 bytes are the big-endian values"
+        );
+        let mut unpacked = vec![-1i32; 6];
+        let mut read: ffi::MPI_Aint = 0;
+        check(
+            unsafe {
+                ffi::MPI_Unpack_external(
+                    datarep.as_ptr(),
+                    packed.as_ptr() as *const c_void,
+                    position,
+                    &mut read,
+                    unpacked.as_mut_ptr() as *mut c_void,
+                    6,
+                    int_raw,
+                )
+            },
+            "MPI_Unpack_external",
+        );
+        assert_eq!(
+            unpacked, own_values,
+            "MPI_Unpack_external returns the values"
+        );
+    }
+    // `layouts` and `vector` drop here: each `UserDatatype` calls `MPI_Type_free`.
 }
 
 /// A failing `MPI_Type_match_size` (an invalid type class) must not write its output. The call

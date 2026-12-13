@@ -697,6 +697,32 @@ const_table! { addr;
         mpich: 1, ompi: 0, abi: 101,
         cite: sources!(headers),
     }
+    // The datatype combiners. Open MPI declares them as an enum without initialisers
+    // (`MPI_COMBINER_NAMED`, `MPI_COMBINER_DUP`, ...), so each `ompi` value is the enumerator's
+    // ordinal and no literal appears in the header. The three removed `*_INTEGER` combiners keep
+    // their slots under either arm of their `#if`, so the ordinals do not depend on the configure
+    // option. Every library series of the CI matrix (the comment in `.github/workflows/native.yml`)
+    // gives the same values as the headers `sources!(headers)` names.
+    combiner_dup: c_int [RSMPI_COMBINER_DUP, RSMPI_COMBINER_DUP_fn -> c_int] {
+        mpich: 2, ompi: 1, abi: 102,
+        cite: sources!(headers),
+    }
+    combiner_contiguous: c_int [RSMPI_COMBINER_CONTIGUOUS, RSMPI_COMBINER_CONTIGUOUS_fn -> c_int] {
+        mpich: 3, ompi: 2, abi: 103,
+        cite: sources!(headers),
+    }
+    combiner_vector: c_int [RSMPI_COMBINER_VECTOR, RSMPI_COMBINER_VECTOR_fn -> c_int] {
+        mpich: 4, ompi: 3, abi: 104,
+        cite: sources!(headers),
+    }
+    combiner_indexed: c_int [RSMPI_COMBINER_INDEXED, RSMPI_COMBINER_INDEXED_fn -> c_int] {
+        mpich: 7, ompi: 6, abi: 106,
+        cite: sources!(headers),
+    }
+    combiner_indexed_block: c_int [RSMPI_COMBINER_INDEXED_BLOCK, RSMPI_COMBINER_INDEXED_BLOCK_fn -> c_int] {
+        mpich: 10, ompi: 9, abi: 108,
+        cite: sources!(headers),
+    }
     byte: usize [RSMPI_BYTE, RSMPI_BYTE_fn -> MPI_Datatype] {
         mpich: 0x4c00_010d, ompi: addr("ompi_mpi_byte"), abi: 0x247,
         cite: sources!(headers),
