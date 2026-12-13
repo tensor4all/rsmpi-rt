@@ -174,6 +174,12 @@ const_table! { addr;
         mpich: 0x1c00_0000, ompi: addr("ompi_mpi_info_null"), abi: 0x130,
         cite: sources!(headers),
     }
+    /// `MPI_INFO_ENV`, the predefined info object that describes the launch environment. The set
+    /// of keys it holds is implementation-defined; it is not freed (it is a predefined object).
+    info_env: usize [RSMPI_INFO_ENV, RSMPI_INFO_ENV_fn -> MPI_Info] {
+        mpich: 0x5c00_0001, ompi: addr("ompi_mpi_info_env"), abi: 0x131,
+        cite: sources!(headers),
+    }
     message_null: usize [RSMPI_MESSAGE_NULL, RSMPI_MESSAGE_NULL_fn -> MPI_Message] {
         mpich: 0x2c00_0000, ompi: addr("ompi_message_null"), abi: 0x128,
         cite: sources!(headers),
@@ -192,6 +198,11 @@ const_table! { addr;
     }
     group_empty: usize [RSMPI_GROUP_EMPTY, RSMPI_GROUP_EMPTY_fn -> MPI_Group] {
         mpich: 0x4800_0000, ompi: addr("ompi_mpi_group_empty"), abi: 0x109,
+        cite: sources!(headers),
+    }
+    /// `MPI_ERRHANDLER_NULL`, what `MPI_Errhandler_free` leaves in the handle it frees.
+    errhandler_null: usize [RSMPI_ERRHANDLER_NULL, RSMPI_ERRHANDLER_NULL_fn -> MPI_Errhandler] {
+        mpich: 0x1400_0000, ompi: addr("ompi_mpi_errhandler_null"), abi: 0x140,
         cite: sources!(headers),
     }
     errors_are_fatal: usize [RSMPI_ERRORS_ARE_FATAL, RSMPI_ERRORS_ARE_FATAL_fn -> MPI_Errhandler] {

@@ -922,14 +922,6 @@ pub fn RSMPI_ERRCODES_IGNORE_fn() -> *mut c_int {
     crate::stub("RSMPI_ERRCODES_IGNORE_fn")
 }
 
-pub fn RSMPI_ERRHANDLER_NULL() -> MPI_Errhandler {
-    crate::stub("RSMPI_ERRHANDLER_NULL")
-}
-
-pub fn RSMPI_ERRHANDLER_NULL_fn() -> MPI_Errhandler {
-    crate::stub("RSMPI_ERRHANDLER_NULL_fn")
-}
-
 pub fn RSMPI_FLOAT_COMPLEX_fn() -> MPI_Datatype {
     crate::stub("RSMPI_FLOAT_COMPLEX_fn")
 }
@@ -948,14 +940,6 @@ pub fn RSMPI_F_STATUS_IGNORE() -> *mut MPI_Fint {
 
 pub fn RSMPI_F_STATUS_IGNORE_fn() -> *mut MPI_Fint {
     crate::stub("RSMPI_F_STATUS_IGNORE_fn")
-}
-
-pub fn RSMPI_INFO_ENV() -> MPI_Info {
-    crate::stub("RSMPI_INFO_ENV")
-}
-
-pub fn RSMPI_INFO_ENV_fn() -> MPI_Info {
-    crate::stub("RSMPI_INFO_ENV_fn")
 }
 
 pub fn RSMPI_KEYVAL_INVALID() -> c_int {

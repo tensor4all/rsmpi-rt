@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+`RSMPI_ERRHANDLER_NULL` and `RSMPI_INFO_ENV` (with their `_fn` twins) are carried: the first two new rows of the
+constants table, no longer stubs. The `out_handles` scenario checks that `MPI_Errhandler_free` leaves
+`RSMPI_ERRHANDLER_NULL()` in the handle, and that `MPI_Info_get_nkeys` and `MPI_Info_dup` accept `RSMPI_INFO_ENV()`
+(whose keys are implementation-defined and not asserted). The values are the MPICH and standard-ABI header literals and
+the Open MPI symbols `ompi_mpi_errhandler_null` and `ompi_mpi_info_env`.
+
 Fix: `RequestCollection::wait_any()`, `test_any()`, `wait_some()`, and `test_some()` now check
 for `MPI_UNDEFINED` before casting the returned index or count to `usize`. When the collection has
 no active requests (empty or all requests already completed), `wait_any()` and `test_any()` return
