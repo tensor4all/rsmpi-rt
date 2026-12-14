@@ -6919,6 +6919,173 @@ fn check_contents(datatype: ffi::MPI_Datatype, expected: &Contents, what: &str) 
     }
 }
 
+/// The array of the `subarray` and `darray` steps: 4 x 6 (x 2) `i32`. The grid of `subarray` is
+/// `SUBARRAY_SIZES`; the global array of `darray` is `DARRAY_GSIZES`.
+const SUBARRAY_SIZES: [c_int; 2] = [4, 6];
+const SUBARRAY_SUBSIZES: [c_int; 2] = [2, 3];
+const SUBARRAY_STARTS: [c_int; 2] = [1, 2];
+const DARRAY_GSIZES: [c_int; 3] = [4, 6, 2];
+
+/// A new, uncommitted `MPI_Type_create_subarray` of `i32` over `SUBARRAY_SIZES` with the given
+/// `order` (`RSMPI_ORDER_C()` or `RSMPI_ORDER_FORTRAN()`), through raw `ffi`. The caller owns the
+/// returned handle and frees it.
+fn raw_subarray(order: c_int) -> ffi::MPI_Datatype {
+    let mut subarray = ffi::RSMPI_DATATYPE_NULL();
+    check(
+        unsafe {
+            ffi::MPI_Type_create_subarray(
+                SUBARRAY_SIZES.len() as c_int,
+                SUBARRAY_SIZES.as_ptr(),
+                SUBARRAY_SUBSIZES.as_ptr(),
+                SUBARRAY_STARTS.as_ptr(),
+                order,
+                i32::equivalent_datatype().as_raw(),
+                &mut subarray,
+            )
+        },
+        "MPI_Type_create_subarray",
+    );
+    subarray
+}
+
+/// How one dimension of the darray step is distributed. Every dimension of the step passes
+/// `RSMPI_DISTRIBUTE_DFLT_DARG()` as its distribution argument.
+#[derive(Clone, Copy)]
+enum Distribution {
+    Block,
+    Cyclic,
+    None,
+}
+
+impl Distribution {
+    /// The value passed to `MPI_Type_create_darray`.
+    fn accessor(self) -> c_int {
+        match self {
+            Distribution::Block => ffi::RSMPI_DISTRIBUTE_BLOCK(),
+            Distribution::Cyclic => ffi::RSMPI_DISTRIBUTE_CYCLIC(),
+            Distribution::None => ffi::RSMPI_DISTRIBUTE_NONE(),
+        }
+    }
+}
+
+/// The distribution of the darray step: dimension 0 (4 elements) cyclic, dimension 1 (6 elements,
+/// 2 processes) block, dimension 2 (2 elements, 1 process) not distributed.
+const DARRAY_DISTRIBS: [Distribution; 3] = [
+    Distribution::Cyclic,
+    Distribution::Block,
+    Distribution::None,
+];
+
+/// The process grid of the darray step for `size` ranks: `[size / 2, 2, 1]`.
+fn darray_psizes(size: c_int) -> [c_int; 3] {
+    [size / 2, 2, 1]
+}
+
+/// A new, uncommitted `MPI_Type_create_darray` of `i32` over `DARRAY_GSIZES` for `rank` of `size`,
+/// with `distribs`, the default distribution argument in every dimension, and the process grid
+/// `darray_psizes(size)`, through raw `ffi`. The caller owns the returned handle and frees it.
+fn raw_darray(
+    size: c_int,
+    rank: c_int,
+    distribs: [Distribution; 3],
+    order: c_int,
+) -> ffi::MPI_Datatype {
+    let distribs = distribs.map(Distribution::accessor);
+    let dargs = [ffi::RSMPI_DISTRIBUTE_DFLT_DARG(); 3];
+    let psizes = darray_psizes(size);
+    let mut darray = ffi::RSMPI_DATATYPE_NULL();
+    check(
+        unsafe {
+            ffi::MPI_Type_create_darray(
+                size,
+                rank,
+                DARRAY_GSIZES.len() as c_int,
+                DARRAY_GSIZES.as_ptr(),
+                distribs.as_ptr(),
+                dargs.as_ptr(),
+                psizes.as_ptr(),
+                order,
+                i32::equivalent_datatype().as_raw(),
+                &mut darray,
+            )
+        },
+        "MPI_Type_create_darray",
+    );
+    darray
+}
+
+/// The element offsets in the global array that `rank` owns under `MPI_Type_create_darray`, with
+/// the default distribution argument in every dimension, in increasing order: the order of the
+/// type map. MPI-4.1 section 5.1.4 defines the layout; this follows it in `i64`:
+///
+/// - The process grid. "The ordering of processes in the process grid is assumed to be
+///   row-major, as in the case of virtual Cartesian process topologies", for Fortran arrays as
+///   well as C arrays, so the coordinates `r[i]` come from the standard's code fragment and do not
+///   depend on `order`: `t_size` starts as the product of `psizes`, then for each `i`
+///   `t_size /= psizes[i]; r[i] = t_rank / t_size; t_rank %= t_size`.
+/// - Block with the default argument is cyclic with `darg = (gsize + psize - 1) / psize`; cyclic
+///   with the default argument is cyclic with `darg = 1`; "not distributed" is cyclic with
+///   `darg = gsize`. A cyclic dimension gives process `r` the blocks `r`, `r + psize`,
+///   `r + 2 * psize`, ... of `darg` consecutive indices each, so an index `x < gsize` is
+///   owned when `(x / darg) % psize == r`.
+/// - Storage order. `MPI_ORDER_C` is row-major (the last index has stride 1); `MPI_ORDER_FORTRAN`
+///   is column-major (the first index has stride 1).
+fn darray_owned_offsets(
+    rank: i64,
+    gsizes: &[i64],
+    distribs: &[Distribution],
+    psizes: &[i64],
+    fortran: bool,
+) -> Vec<i64> {
+    let ndims = gsizes.len();
+    assert!(
+        distribs.len() == ndims && psizes.len() == ndims,
+        "one distribution and one process-grid size per dimension"
+    );
+    let size: i64 = psizes.iter().product();
+    assert!((0..size).contains(&rank), "rank {rank} is in 0..{size}");
+    // The coordinates of `rank` in the row-major process grid.
+    let mut coordinates = vec![0i64; ndims];
+    let (mut t_rank, mut t_size) = (rank, size);
+    for i in 0..ndims {
+        t_size /= psizes[i];
+        coordinates[i] = t_rank / t_size;
+        t_rank %= t_size;
+    }
+    // The indices of each dimension that this process owns.
+    let owned: Vec<Vec<i64>> = (0..ndims)
+        .map(|i| {
+            let darg = match distribs[i] {
+                Distribution::Block => (gsizes[i] + psizes[i] - 1) / psizes[i],
+                Distribution::Cyclic => 1,
+                Distribution::None => gsizes[i],
+            };
+            (0..gsizes[i])
+                .filter(|x| (x / darg) % psizes[i] == coordinates[i])
+                .collect()
+        })
+        .collect();
+    // The offset of index `x` of dimension `i` is `x * stride[i]`.
+    let stride: Vec<i64> = (0..ndims)
+        .map(|i| {
+            if fortran {
+                gsizes[..i].iter().product()
+            } else {
+                gsizes[i + 1..].iter().product()
+            }
+        })
+        .collect();
+    let mut offsets = vec![0i64];
+    for (indices, stride) in owned.iter().zip(&stride) {
+        offsets = offsets
+            .iter()
+            .flat_map(|base| indices.iter().map(move |x| base + x * stride))
+            .collect();
+    }
+    offsets.sort_unstable();
+    offsets
+}
+
 /// The scenario `derived_datatypes`: the integer-count and byte-displacement constructors,
 /// `MPI_Type_create_resized`, `dup`, `commit` and `free`, and the pack family on a derived
 /// datatype.
@@ -7330,6 +7497,117 @@ fn derived_datatypes(comm: &SimpleCommunicator) {
         }
     }
 
+    // `MPI_Type_create_subarray` (MPI-4.1 section 5.1.3) of the 4 x 6 grid whose value at offset `k`
+    // is `1000 * rank + k` (the C-order linear index), with `sizes [4, 6]`, `subsizes [2, 3]` and
+    // `starts [1, 2]`, through raw `ffi`. The section's `order` flag says how the arrays are
+    // read: `MPI_ORDER_C` is row-major (the last index runs fastest), `MPI_ORDER_FORTRAN` is
+    // column-major (the first index runs fastest). With index `(i, j)` at offset `6 * i + j` in C
+    // order, the subarray is rows 1 and 2 and columns 2 to 4: offsets 8 9 10 and 14 15 16. Read
+    // column-major the same arrays put `(i, j)` at offset `i + 4 * j`, and the subarray is `i` in
+    // 1..=2 and `j` in 2..=4: offsets 9 10, 13 14, 17 18. The two lists differ, so a swapped order
+    // value changes the data. Both types have the size of the 6 selected elements (24 bytes)
+    // and, as the section's type map has the bounds of the whole array, the extent of all 24
+    // elements (96 bytes) and the lower bound 0. All of it in `i64`.
+    let grid: Vec<i32> = (0..48).map(|offset| 1000 * rank + offset).collect();
+    for (name, order, elements) in [
+        (
+            "subarray, ORDER_C",
+            ffi::RSMPI_ORDER_C(),
+            [8, 9, 10, 14, 15, 16],
+        ),
+        (
+            "subarray, ORDER_FORTRAN",
+            ffi::RSMPI_ORDER_FORTRAN(),
+            [9, 10, 13, 14, 17, 18],
+        ),
+    ] {
+        let mut subarray = raw_subarray(order);
+        assert_ne!(subarray, null, "{name}: a handle was written");
+        check(
+            unsafe { ffi::MPI_Type_commit(&mut subarray) },
+            "MPI_Type_commit",
+        );
+        // SAFETY: the handle stays valid until the `MPI_Type_free` below.
+        let committed = unsafe { DatatypeRef::from_raw(subarray) };
+        assert_eq!(
+            derived_ring_exchange(comm, &grid, &committed, elements.len()),
+            from_previous(&elements),
+            "{name}: received values"
+        );
+        let grid_elements: i64 = SUBARRAY_SIZES.iter().map(|&n| i64::from(n)).product();
+        let selected: i64 = SUBARRAY_SUBSIZES.iter().map(|&n| i64::from(n)).product();
+        assert_eq!(
+            type_layout_of(subarray, name),
+            (selected * elem, 0, grid_elements * elem),
+            "{name}: (size, lb, extent)"
+        );
+        check(
+            unsafe { ffi::MPI_Type_free(&mut subarray) },
+            "MPI_Type_free",
+        );
+        assert_eq!(subarray, null, "MPI_Type_free of the {name} type");
+    }
+
+    // `MPI_Type_create_darray` (MPI-4.1 section 5.1.4): the 4 x 6 x 2 array distributed over the
+    // process grid `[size / 2, 2, 1]` (`CYCLIC` over dimension 0, `BLOCK` over dimension 1, `NONE`
+    // over dimension 2, the default distribution argument everywhere), with `size` and `rank` those
+    // of the communicator. The grid has `size / 2 * 2 * 1 = size` processes only when `size` is
+    // even, which CI's 2 and 4 ranks are; a run on an odd number of ranks fails here with this
+    // message and does not skip. Every dimension keeps the default argument on purpose: the
+    // section calls `array_of_dargs[i] * array_of_psizes[i] < array_of_gsizes[i]` erroneous for a
+    // `BLOCK` dimension, so a `BLOCK` dimension with an explicit argument of 1 would make the
+    // `BLOCK`/`CYCLIC` swap of the constants invalid at the constructor, before any data is
+    // compared. The expected offsets come from `darray_owned_offsets` for both orders. The array
+    // holds `1000 * rank + offset` at every offset (`offset` = the linear index in the order
+    // under test), so this rank receives `previous`'s owned offsets, which the helper computes
+    // for rank `previous`, in type-map (increasing offset) order. The type owns `owned` elements
+    // (size = 4 * owned) and its extent is the whole array, 4 * 6 * 2 * 4 bytes.
+    assert!(
+        size % 2 == 0,
+        "the darray step uses the process grid [size / 2, 2, 1] and needs an even number of ranks \
+         (CI runs 2 and 4); got {size}"
+    );
+    let gsizes: Vec<i64> = DARRAY_GSIZES.iter().map(|&n| i64::from(n)).collect();
+    let psizes: Vec<i64> = darray_psizes(size).iter().map(|&n| i64::from(n)).collect();
+    let array_elements: i64 = gsizes.iter().product();
+    for (name, order, fortran) in [
+        ("darray, ORDER_C", ffi::RSMPI_ORDER_C(), false),
+        ("darray, ORDER_FORTRAN", ffi::RSMPI_ORDER_FORTRAN(), true),
+    ] {
+        let owned_by = |r: c_int| {
+            darray_owned_offsets(i64::from(r), &gsizes, &DARRAY_DISTRIBS, &psizes, fortran)
+        };
+        let (mine, theirs) = (owned_by(rank), owned_by(previous));
+        assert!(
+            !mine.is_empty() && !theirs.is_empty(),
+            "{name}: every rank owns elements"
+        );
+        let mut darray = raw_darray(size, rank, DARRAY_DISTRIBS, order);
+        assert_ne!(darray, null, "{name}: a handle was written");
+        check(
+            unsafe { ffi::MPI_Type_commit(&mut darray) },
+            "MPI_Type_commit",
+        );
+        // SAFETY: the handle stays valid until the `MPI_Type_free` below.
+        let committed = unsafe { DatatypeRef::from_raw(darray) };
+        let expected: Vec<i32> = theirs
+            .iter()
+            .map(|&offset| 1000 * previous + offset as i32)
+            .collect();
+        assert_eq!(
+            derived_ring_exchange(comm, &grid, &committed, theirs.len()),
+            expected,
+            "{name}: received values"
+        );
+        assert_eq!(
+            type_layout_of(darray, name),
+            (mine.len() as i64 * elem, 0, array_elements * elem),
+            "{name}: (size, lb, extent)"
+        );
+        check(unsafe { ffi::MPI_Type_free(&mut darray) }, "MPI_Type_free");
+        assert_eq!(darray, null, "MPI_Type_free of the {name} type");
+    }
+
     // `combiners_of_every_constructor`: every constructor of the scenario reports its combiner, the
     // envelope counts and the contents `MPI_Type_get_contents` decodes. The counts are MPI-4.1
     // section 5.1.13, which lists per combiner:
@@ -7343,137 +7621,143 @@ fn derived_datatypes(comm: &SimpleCommunicator) {
     //   MPI_COMBINER_HINDEXED_BLOCK ni = 2,           na = count, nd = 1
     //   MPI_COMBINER_STRUCT         ni = count + 1,   na = count, nd = count
     //   MPI_COMBINER_RESIZED        ni = 0,           na = 2, nd = 1
+    //   MPI_COMBINER_SUBARRAY       ni = 3 * ndims + 2, na = 0, nd = 1
+    //   MPI_COMBINER_DARRAY         ni = 4 * ndims + 4, na = 0, nd = 1
     // `count` is the constructor's own `count` argument. The same section gives where each
     // constructor argument is returned: the integers in the order of the call (`count` first where
     // the constructor has one, then the block lengths, then the integer displacements), the
     // `MPI_Aint` arguments in `array_of_addresses`, and the old types in `array_of_datatypes`.
     // Later constructors append rows.
-    type Combiner = (
+    type Combiner<'a> = (
         &'static str,
-        fn() -> UserDatatype,
+        Box<dyn Fn() -> UserDatatype + 'a>,
         fn() -> c_int,
         (Count, Count, Count),
-        fn() -> Contents,
+        Box<dyn Fn() -> Contents + 'a>,
     );
-    let combiners: Vec<Combiner> = vec![
+    let combiners: Vec<Combiner<'_>> = vec![
         (
             // The oldtype is the vector: derived, so a new datatype that is a vector.
             "dup",
-            || UserDatatype::vector(3, 2, 4, &i32::equivalent_datatype()).dup(),
+            Box::new(|| UserDatatype::vector(3, 2, 4, &i32::equivalent_datatype()).dup()),
             ffi::RSMPI_COMBINER_DUP,
             (0, 0, 1),
-            || Contents {
+            Box::new(|| Contents {
                 ints: vec![],
                 addrs: vec![],
                 types: vec![Member::Derived(ffi::RSMPI_COMBINER_VECTOR)],
-            },
+            }),
         ),
         (
             "contiguous",
-            || UserDatatype::contiguous(5, &i32::equivalent_datatype()),
+            Box::new(|| UserDatatype::contiguous(5, &i32::equivalent_datatype())),
             ffi::RSMPI_COMBINER_CONTIGUOUS,
             (1, 0, 1),
-            || Contents {
+            Box::new(|| Contents {
                 ints: vec![5],
                 addrs: vec![],
                 types: vec![Member::Named(i32::equivalent_datatype().as_raw())],
-            },
+            }),
         ),
         (
             "vector",
-            || UserDatatype::vector(3, 2, 4, &i32::equivalent_datatype()),
+            Box::new(|| UserDatatype::vector(3, 2, 4, &i32::equivalent_datatype())),
             ffi::RSMPI_COMBINER_VECTOR,
             (3, 0, 1),
-            || Contents {
+            Box::new(|| Contents {
                 ints: vec![3, 2, 4],
                 addrs: vec![],
                 types: vec![Member::Named(i32::equivalent_datatype().as_raw())],
-            },
+            }),
         ),
         (
             // count = 3 blocks: i[0] = count, then the block lengths, then the displacements.
             "indexed",
-            || UserDatatype::indexed(&[2, 1, 3], &[5, 0, 9], &i32::equivalent_datatype()),
+            Box::new(|| UserDatatype::indexed(&[2, 1, 3], &[5, 0, 9], &i32::equivalent_datatype())),
             ffi::RSMPI_COMBINER_INDEXED,
             (2 * 3 + 1, 0, 1),
-            || Contents {
+            Box::new(|| Contents {
                 ints: vec![3, 2, 1, 3, 5, 0, 9],
                 addrs: vec![],
                 types: vec![Member::Named(i32::equivalent_datatype().as_raw())],
-            },
+            }),
         ),
         (
             // count = 2 blocks: i[0] = count, i[1] = blocklength, then the displacements.
             "indexed_block",
-            || UserDatatype::indexed_block(2, &[6, 1], &i32::equivalent_datatype()),
+            Box::new(|| UserDatatype::indexed_block(2, &[6, 1], &i32::equivalent_datatype())),
             ffi::RSMPI_COMBINER_INDEXED_BLOCK,
             (2 + 2, 0, 1),
-            || Contents {
+            Box::new(|| Contents {
                 ints: vec![2, 2, 6, 1],
                 addrs: vec![],
                 types: vec![Member::Named(i32::equivalent_datatype().as_raw())],
-            },
+            }),
         ),
         (
             // The stride is in bytes, so it is the one address.
             "hvector",
-            || UserDatatype::heterogeneous_vector(3, 1, 12, &i32::equivalent_datatype()),
+            Box::new(|| UserDatatype::heterogeneous_vector(3, 1, 12, &i32::equivalent_datatype())),
             ffi::RSMPI_COMBINER_HVECTOR,
             (2, 1, 1),
-            || Contents {
+            Box::new(|| Contents {
                 ints: vec![3, 1],
                 addrs: vec![12],
                 types: vec![Member::Named(i32::equivalent_datatype().as_raw())],
-            },
+            }),
         ),
         (
             // count = 2 blocks; the displacements are the addresses.
             "hindexed",
-            || UserDatatype::heterogeneous_indexed(&[1, 2], &[16, 4], &i32::equivalent_datatype()),
+            Box::new(|| {
+                UserDatatype::heterogeneous_indexed(&[1, 2], &[16, 4], &i32::equivalent_datatype())
+            }),
             ffi::RSMPI_COMBINER_HINDEXED,
             (2 + 1, 2, 1),
-            || Contents {
+            Box::new(|| Contents {
                 ints: vec![2, 1, 2],
                 addrs: vec![16, 4],
                 types: vec![Member::Named(i32::equivalent_datatype().as_raw())],
-            },
+            }),
         ),
         (
             // count = 2 blocks.
             "hindexed_block",
-            || UserDatatype::heterogeneous_indexed_block(2, &[20, 0], &i32::equivalent_datatype()),
+            Box::new(|| {
+                UserDatatype::heterogeneous_indexed_block(2, &[20, 0], &i32::equivalent_datatype())
+            }),
             ffi::RSMPI_COMBINER_HINDEXED_BLOCK,
             (2, 2, 1),
-            || Contents {
+            Box::new(|| Contents {
                 ints: vec![2, 2],
                 addrs: vec![20, 0],
                 types: vec![Member::Named(i32::equivalent_datatype().as_raw())],
-            },
+            }),
         ),
         (
             // The raw resized type, owned by a `UserDatatype` so that `Drop` frees it. Its oldtype is
             // `contiguous(2)`, derived and already freed by `raw_resized_contiguous2`.
             "resized",
-            || {
+            Box::new(|| {
                 // SAFETY: a fresh, live, non-null handle that nothing else owns.
                 unsafe { UserDatatype::from_raw(raw_resized_contiguous2()) }
-            },
+            }),
             ffi::RSMPI_COMBINER_RESIZED,
             (0, 2, 1),
-            || Contents {
+            Box::new(|| Contents {
                 ints: vec![],
                 addrs: vec![-4, 16],
                 types: vec![Member::Derived(ffi::RSMPI_COMBINER_CONTIGUOUS)],
-            },
+            }),
         ),
         (
             // `Probe` as `probe_datatype` builds it: count = 3 fields, each a block of 1; the
             // members are `i32`, a derived `contiguous(3)` of `i16` and `f64`.
             "struct",
-            probe_datatype,
+            Box::new(probe_datatype),
             ffi::RSMPI_COMBINER_STRUCT,
             (3 + 1, 3, 3),
-            || Contents {
+            Box::new(|| Contents {
                 ints: vec![3, 1, 1, 1],
                 addrs: vec![
                     offset_of!(Probe, a) as ffi::MPI_Aint,
@@ -7485,7 +7769,61 @@ fn derived_datatypes(comm: &SimpleCommunicator) {
                     Member::Derived(ffi::RSMPI_COMBINER_CONTIGUOUS),
                     Member::Named(f64::equivalent_datatype().as_raw()),
                 ],
-            },
+            }),
+        ),
+        (
+            // ndims = 2: i = [ndims, sizes, subsizes, starts, order], 3 * ndims + 2 of them.
+            "subarray",
+            Box::new(|| {
+                // SAFETY: a fresh, live, non-null handle that nothing else owns.
+                unsafe { UserDatatype::from_raw(raw_subarray(ffi::RSMPI_ORDER_C())) }
+            }),
+            ffi::RSMPI_COMBINER_SUBARRAY,
+            (3 * 2 + 2, 0, 1),
+            Box::new(|| Contents {
+                ints: [
+                    &[2][..],
+                    &SUBARRAY_SIZES,
+                    &SUBARRAY_SUBSIZES,
+                    &SUBARRAY_STARTS,
+                    &[ffi::RSMPI_ORDER_C()],
+                ]
+                .concat(),
+                addrs: vec![],
+                types: vec![Member::Named(i32::equivalent_datatype().as_raw())],
+            }),
+        ),
+        (
+            // ndims = 3: i = [size, rank, ndims, gsizes, distribs, dargs, psizes, order], 4 * ndims
+            // + 4 of them, the distributions and arguments as passed. Fortran order here, so that
+            // the table also passes both order values through `get_contents`.
+            "darray",
+            Box::new(|| {
+                // SAFETY: a fresh, live, non-null handle that nothing else owns.
+                unsafe {
+                    UserDatatype::from_raw(raw_darray(
+                        size,
+                        rank,
+                        DARRAY_DISTRIBS,
+                        ffi::RSMPI_ORDER_FORTRAN(),
+                    ))
+                }
+            }),
+            ffi::RSMPI_COMBINER_DARRAY,
+            (4 * 3 + 4, 0, 1),
+            Box::new(|| Contents {
+                ints: [
+                    &[size, rank, 3][..],
+                    &DARRAY_GSIZES,
+                    &DARRAY_DISTRIBS.map(Distribution::accessor),
+                    &[ffi::RSMPI_DISTRIBUTE_DFLT_DARG(); 3],
+                    &darray_psizes(size),
+                    &[ffi::RSMPI_ORDER_FORTRAN()],
+                ]
+                .concat(),
+                addrs: vec![],
+                types: vec![Member::Named(i32::equivalent_datatype().as_raw())],
+            }),
         ),
     ];
     for (name, make, combiner, counts, contents) in &combiners {
@@ -7503,7 +7841,7 @@ fn derived_datatypes(comm: &SimpleCommunicator) {
             .iter()
             .map(|(name, _, accessor, ..)| (*name, accessor())),
     );
-    assert_eq!(seen.len(), 11, "the named combiner and ten constructors");
+    assert_eq!(seen.len(), 13, "the named combiner and twelve constructors");
     for (i, (first, first_value)) in seen.iter().enumerate() {
         for (second, second_value) in &seen[i + 1..] {
             assert_ne!(
@@ -7512,6 +7850,29 @@ fn derived_datatypes(comm: &SimpleCommunicator) {
             );
         }
     }
+
+    // The array orders, and the three distributions, are values of one parameter each (the
+    // `order` and `array_of_distribs` arguments), so each group is pairwise distinct. Open MPI
+    // numbers `ORDER_C` and `DISTRIBUTE_BLOCK` alike (both 0), which never meet in one call.
+    let orders = [ffi::RSMPI_ORDER_C(), ffi::RSMPI_ORDER_FORTRAN()];
+    assert_ne!(orders[0], orders[1], "ORDER_C and ORDER_FORTRAN are equal");
+    let distributions = DARRAY_DISTRIBS.map(Distribution::accessor);
+    assert_ne!(
+        distributions[0], distributions[1],
+        "CYCLIC and BLOCK are equal"
+    );
+    assert_ne!(
+        distributions[0], distributions[2],
+        "CYCLIC and NONE are equal"
+    );
+    assert_ne!(
+        distributions[1], distributions[2],
+        "BLOCK and NONE are equal"
+    );
+    assert!(
+        !distributions.contains(&ffi::RSMPI_DISTRIBUTE_DFLT_DARG()),
+        "DFLT_DARG is a distribution"
+    );
 
     // A struct whose member is a derived type: the vector of the first layout. Section 5.1.13: the
     // datatypes returned for derived inputs are "new datatype objects ... freed with

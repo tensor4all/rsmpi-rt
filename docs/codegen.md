@@ -109,6 +109,12 @@ handles, which are 32-bit `int`s in MPICH and pointers elsewhere: the MPICH arm 
 scratch it never writes back (`HandlesIn`), and has the library write the contents' datatypes into a zeroed scratch
 (`HandlesOut`), of which it widens exactly the `num_datatypes` entries that `MPI_Type_get_envelope` reports. The pointer
 families pass both arrays through. `RSMPI_COMBINER_STRUCT` is a row of `consts.rs`.
+`MPI_Type_create_subarray` and `MPI_Type_create_darray` (MPI-4.1 sections 5.1.3 and 5.1.4) are `ho` entries: they read
+their integer arrays and write only the new handle. `RSMPI_COMBINER_SUBARRAY` and `_DARRAY`, `RSMPI_ORDER_C` and
+`_FORTRAN`, and `RSMPI_DISTRIBUTE_BLOCK`, `_CYCLIC`, `_NONE` and `_DFLT_DARG` are rows of `consts.rs`. Open MPI numbers
+`ORDER_C` and `DISTRIBUTE_BLOCK` alike, which no call confuses (different parameters). The scenario cannot tell
+`DISTRIBUTE_NONE` from the others by data (the standard requires one process in that dimension), so it shows only that the
+accessor's value reaches the library: an unknown value is rejected.
 The calls that complete several requests are hand-written too (scenario `status_arrays`): `MPI_Waitall`,
 `MPI_Testall`, `MPI_Waitsome`, `MPI_Testsome`, `MPI_Waitany` and `MPI_Testany`. The neutral `MPI_Status` has a
 stride of 80 bytes and the families' `MPI_Status` 20 (MPICH), 24 (Open MPI) and 32 (standard ABI), the value

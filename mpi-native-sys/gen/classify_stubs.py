@@ -214,6 +214,10 @@ OUT_HANDLE_KINDS = {
     "MPI_Type_create_hindexed": {"newtype": "ho"},
     "MPI_Type_create_hindexed_block": {"newtype": "ho"},
     "MPI_Type_create_resized": {"newtype": "ho"},
+    # `MPI_Type_create_subarray` and `MPI_Type_create_darray` (MPI-4.1 sections 5.1.3 and 5.1.4) read
+    # their integer arrays and write only the new handle.
+    "MPI_Type_create_subarray": {"newtype": "ho"},
+    "MPI_Type_create_darray": {"newtype": "ho"},
     "MPI_Type_commit": {"datatype": "hio"},
     "MPI_Type_free": {"datatype": "hio"},
 }

@@ -432,21 +432,6 @@ pub unsafe fn MPI_Type_c2f(datatype: MPI_Datatype) -> MPI_Fint {
     crate::stub("MPI_Type_c2f")
 }
 
-pub unsafe fn MPI_Type_create_darray(
-    size: c_int,
-    rank: c_int,
-    ndims: c_int,
-    array_of_gsizes: *const c_int,
-    array_of_distribs: *const c_int,
-    array_of_dargs: *const c_int,
-    array_of_psizes: *const c_int,
-    order: c_int,
-    oldtype: MPI_Datatype,
-    newtype: *mut MPI_Datatype,
-) -> c_int {
-    crate::stub("MPI_Type_create_darray")
-}
-
 pub unsafe fn MPI_Type_create_f90_complex(
     precision: c_int,
     range: c_int,
@@ -474,18 +459,6 @@ pub unsafe fn MPI_Type_create_keyval(
     extra_state: *mut c_void,
 ) -> c_int {
     crate::stub("MPI_Type_create_keyval")
-}
-
-pub unsafe fn MPI_Type_create_subarray(
-    ndims: c_int,
-    array_of_sizes: *const c_int,
-    array_of_subsizes: *const c_int,
-    array_of_starts: *const c_int,
-    ordder: c_int,
-    oldtype: MPI_Datatype,
-    newtype: *mut MPI_Datatype,
-) -> c_int {
-    crate::stub("MPI_Type_create_subarray")
 }
 
 pub unsafe fn MPI_Type_f2c(datatype: MPI_Fint) -> MPI_Datatype {
@@ -595,14 +568,6 @@ pub fn RSMPI_ARGV_NULL_fn() -> *mut *mut c_char {
     crate::stub("RSMPI_ARGV_NULL_fn")
 }
 
-pub fn RSMPI_COMBINER_DARRAY() -> c_int {
-    crate::stub("RSMPI_COMBINER_DARRAY")
-}
-
-pub fn RSMPI_COMBINER_DARRAY_fn() -> c_int {
-    crate::stub("RSMPI_COMBINER_DARRAY_fn")
-}
-
 pub fn RSMPI_COMBINER_F90_COMPLEX() -> c_int {
     crate::stub("RSMPI_COMBINER_F90_COMPLEX")
 }
@@ -625,14 +590,6 @@ pub fn RSMPI_COMBINER_F90_REAL() -> c_int {
 
 pub fn RSMPI_COMBINER_F90_REAL_fn() -> c_int {
     crate::stub("RSMPI_COMBINER_F90_REAL_fn")
-}
-
-pub fn RSMPI_COMBINER_SUBARRAY() -> c_int {
-    crate::stub("RSMPI_COMBINER_SUBARRAY")
-}
-
-pub fn RSMPI_COMBINER_SUBARRAY_fn() -> c_int {
-    crate::stub("RSMPI_COMBINER_SUBARRAY_fn")
 }
 
 pub fn RSMPI_COMM_DUP_FN() -> MPI_Comm_copy_attr_function {
@@ -673,38 +630,6 @@ pub fn RSMPI_DISPLACEMENT_CURRENT() -> MPI_Offset {
 
 pub fn RSMPI_DISPLACEMENT_CURRENT_fn() -> MPI_Offset {
     crate::stub("RSMPI_DISPLACEMENT_CURRENT_fn")
-}
-
-pub fn RSMPI_DISTRIBUTE_BLOCK() -> c_int {
-    crate::stub("RSMPI_DISTRIBUTE_BLOCK")
-}
-
-pub fn RSMPI_DISTRIBUTE_BLOCK_fn() -> c_int {
-    crate::stub("RSMPI_DISTRIBUTE_BLOCK_fn")
-}
-
-pub fn RSMPI_DISTRIBUTE_CYCLIC() -> c_int {
-    crate::stub("RSMPI_DISTRIBUTE_CYCLIC")
-}
-
-pub fn RSMPI_DISTRIBUTE_CYCLIC_fn() -> c_int {
-    crate::stub("RSMPI_DISTRIBUTE_CYCLIC_fn")
-}
-
-pub fn RSMPI_DISTRIBUTE_DFLT_DARG() -> c_int {
-    crate::stub("RSMPI_DISTRIBUTE_DFLT_DARG")
-}
-
-pub fn RSMPI_DISTRIBUTE_DFLT_DARG_fn() -> c_int {
-    crate::stub("RSMPI_DISTRIBUTE_DFLT_DARG_fn")
-}
-
-pub fn RSMPI_DISTRIBUTE_NONE() -> c_int {
-    crate::stub("RSMPI_DISTRIBUTE_NONE")
-}
-
-pub fn RSMPI_DISTRIBUTE_NONE_fn() -> c_int {
-    crate::stub("RSMPI_DISTRIBUTE_NONE_fn")
 }
 
 pub fn RSMPI_DUP_FN() -> MPI_Copy_function {
@@ -861,22 +786,6 @@ pub fn RSMPI_OP_NULL() -> MPI_Op {
 
 pub fn RSMPI_OP_NULL_fn() -> MPI_Op {
     crate::stub("RSMPI_OP_NULL_fn")
-}
-
-pub fn RSMPI_ORDER_C() -> c_int {
-    crate::stub("RSMPI_ORDER_C")
-}
-
-pub fn RSMPI_ORDER_C_fn() -> c_int {
-    crate::stub("RSMPI_ORDER_C_fn")
-}
-
-pub fn RSMPI_ORDER_FORTRAN() -> c_int {
-    crate::stub("RSMPI_ORDER_FORTRAN")
-}
-
-pub fn RSMPI_ORDER_FORTRAN_fn() -> c_int {
-    crate::stub("RSMPI_ORDER_FORTRAN_fn")
 }
 
 pub fn RSMPI_REPLACE() -> MPI_Op {

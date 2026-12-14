@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+`MPI_Type_create_subarray` and `MPI_Type_create_darray` work under `mpi-native-sys-backend` through `ffi`, with
+`RSMPI_COMBINER_SUBARRAY`, `RSMPI_COMBINER_DARRAY`, `RSMPI_ORDER_C`, `RSMPI_ORDER_FORTRAN`, `RSMPI_DISTRIBUTE_BLOCK`,
+`_CYCLIC`, `_NONE` and `_DFLT_DARG` (with their `_fn` twins): the two calls are generated thunks that read their integer
+arrays and write only the new handle, and the six constants are rows of the constants table. The scenario
+`derived_datatypes` sends a subarray of a 4 x 6 grid in both orders, and a distributed array over the process grid
+`[size / 2, 2, 1]` (cyclic, block and not distributed, with the default distribution argument) in both orders, whose
+owned elements it compares with the layout MPI-4.1 section 5.1.4 defines; the darray step needs an even number of ranks.
+It also decodes both types with `MPI_Type_get_contents`. `RSMPI_DISTRIBUTE_NONE` is carried but only shown to reach the
+library: the standard requires one process in that dimension, where it lays out like `BLOCK` and `CYCLIC`, so the scenario
+cannot tell it from them by data.
+
 `UserDatatype::structured` (and `UncommittedUserDatatype::structured`) work under `mpi-native-sys-backend`, as do
 `MPI_Type_create_struct`, `MPI_Type_get_contents` and `RSMPI_COMBINER_STRUCT` through `ffi`. The two calls take arrays of
 datatype handles, so they are hand-written: the MPICH arm narrows the types array of `MPI_Type_create_struct` into a scratch
