@@ -110,7 +110,7 @@ impl<'a, D: ?Sized, S: Scope<'a>> Drop for Request<'a, D, S> {
 /// # Examples
 ///
 /// See `examples/wait_any.rs`
-pub fn wait_any<'a, D, S: Scope<'a>>(
+pub fn wait_any<'a, D: ?Sized, S: Scope<'a>>(
     requests: &mut Vec<Request<'a, D, S>>,
 ) -> Option<(usize, Status)> {
     let mut mpi_requests: Vec<_> = requests.iter().map(|r| r.as_raw()).collect();
@@ -347,7 +347,12 @@ unsafe impl<'a, D: ?Sized, S: Scope<'a>> AsRaw for WaitGuard<'a, D, S> {
 
 impl<'a, D: ?Sized, S: Scope<'a>> From<WaitGuard<'a, D, S>> for Request<'a, D, S> {
     fn from(mut guard: WaitGuard<'a, D, S>) -> Self {
-        guard.0.take().expect("invalid WaitGuard")
+        let req = guard.0.take().expect("invalid WaitGuard");
+        // `WaitGuard::drop` waits on the request it holds and expects it to still be
+        // present. The request has been moved out above, so disarm the guard instead of
+        // letting it be dropped and panic.
+        mem::forget(guard);
+        req
     }
 }
 
@@ -526,8 +531,8 @@ where
 /// estimated amount of requests and a closure which will be called and passed a
 /// (scope, RequestCollection).
 ///
-/// Note: Both the RequestCollection and the scope will panic on drop if not all
-/// requests have completed. Care must be taken to ensure that all requests have
+/// Note: Both the RequestCollection and the scope abort the process on drop if not
+/// all requests have completed. Care must be taken to ensure that all requests have
 /// completed. See the `incomplete()` method for checking the number of
 /// outstanding requests.
 pub fn multiple_scope<'a, F, R, D>(reserve: usize, f: F) -> R
@@ -859,7 +864,10 @@ impl<'a, D: ?Sized> RequestCollection<'a, D> {
 impl<'a, D: ?Sized> Drop for RequestCollection<'a, D> {
     fn drop(&mut self) {
         if !self.data.iter().all(|c| c.is_none()) {
-            panic!("some requests have not completed");
+            // A panic here would unwind past the point where the borrowed buffers can be
+            // kept alive, while MPI may still be reading or writing them. The scope's drop
+            // aborts for the same reason, so use the same path.
+            abort_on_unhandled_request();
         }
     }
 }
@@ -1213,5 +1221,27 @@ mod tests {
             },
         );
         assert!(done.is_empty());
+    }
+
+    /// `wait_any` must accept requests whose buffer type is unsized, as `Request` does.
+    #[test]
+    fn wait_any_accepts_unsized_buffers() {
+        fn signature<'a, D: ?Sized + 'a, S: Scope<'a>>() {
+            let _: fn(&mut Vec<Request<'a, D, S>>) -> Option<(usize, Status)> = wait_any;
+        }
+        signature::<[u8], StaticScope>();
+        signature::<str, StaticScope>();
+    }
+
+    /// Converting a `WaitGuard` back into a `Request` must not leave the guard armed: its
+    /// `Drop` waits on the request it holds and panics when the request was moved out.
+    #[test]
+    fn wait_guard_into_request_does_not_trip_the_guard_drop() {
+        static MOCK_DATA: u8 = 0;
+        let guard: WaitGuard<'static, u8> =
+            unsafe { Request::from_raw(fake_request(1), &MOCK_DATA, StaticScope) }.into();
+        let req: Request<'static, u8> = guard.into();
+        // `Request::drop` panics by design, so keep the mock handle alive.
+        mem::forget(req);
     }
 }
