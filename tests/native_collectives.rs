@@ -51,7 +51,7 @@ use std::{
     collections::HashSet,
     ffi::{CStr, CString},
     io::Write,
-    mem::{size_of, ManuallyDrop},
+    mem::{offset_of, size_of, ManuallyDrop},
     os::raw::{c_char, c_int, c_long, c_short, c_uint, c_void},
     panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
@@ -6702,6 +6702,223 @@ fn raw_resized_contiguous2() -> ffi::MPI_Datatype {
     resized
 }
 
+/// The struct that `#[derive(Equivalence)]` would be applied to: `#[repr(C)]` so that its layout is
+/// fixed (`i32` at 0, `[i16; 3]` at 4 to 10, then 6 bytes of padding, `f64` at 16, 24 bytes in all).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Probe {
+    a: i32,
+    b: [i16; 3],
+    c: f64,
+}
+
+impl Probe {
+    /// What `rank` sends: every field encodes the rank, so a value from the wrong peer differs.
+    fn of_rank(rank: i32) -> Probe {
+        let r = rank as i16;
+        Probe {
+            a: 1000 * rank + 1,
+            b: [10 * r + 1, 10 * r + 2, 10 * r + 3],
+            c: f64::from(rank) + 0.5,
+        }
+    }
+
+    /// What `MPI_Sendrecv` leaves in a receive buffer that has not been written: every field is
+    /// recognisably not a value of `of_rank`.
+    fn unset() -> Probe {
+        Probe {
+            a: -1,
+            b: [-1; 3],
+            c: -1.0,
+        }
+    }
+}
+
+/// `Probe`'s datatype, built the way `#[derive(Equivalence)]` expands (`mpi-derive/src/lib.rs`,
+/// `equivalence_for_struct`): `UserDatatype::structured` with one block per field, `offset_of!`
+/// displacements, and for the array field an uncommitted `contiguous` of the element type. The
+/// scenario binary is built without the `derive` feature, and the macro's own universe check panics in
+/// a host-initialized process (`src/datatype.rs`, `check_derive_equivalence_universe_state`), so
+/// the macro itself is not run; this is the call it makes.
+fn probe_datatype() -> mpi::datatype::UserDatatype {
+    use mpi::{
+        datatype::{UncommittedDatatypeRef, UncommittedUserDatatype, UserDatatype},
+        Address,
+    };
+
+    UserDatatype::structured::<UncommittedDatatypeRef>(
+        &[1, 1, 1],
+        &[
+            offset_of!(Probe, a) as Address,
+            offset_of!(Probe, b) as Address,
+            offset_of!(Probe, c) as Address,
+        ],
+        &[
+            UncommittedDatatypeRef::from(i32::equivalent_datatype()),
+            UncommittedDatatypeRef::from(&UncommittedUserDatatype::contiguous(
+                3,
+                &i16::equivalent_datatype(),
+            )),
+            UncommittedDatatypeRef::from(f64::equivalent_datatype()),
+        ],
+    )
+}
+
+/// Compares two `Probe`s field by field, naming the field that differs.
+fn assert_probe_fields(got: Probe, want: Probe, what: &str) {
+    assert_eq!(got.a, want.a, "{what}: field a");
+    assert_eq!(got.b, want.b, "{what}: field b");
+    assert_eq!(got.c, want.c, "{what}: field c");
+}
+
+/// One `MPI_Sendrecv` around the ring through raw `ffi`: `sendcount` instances of `sendtype` at
+/// `sendbuf` go to the next rank, and `recvcount` instances of `recvtype` are received into
+/// `recvbuf` from the previous one. `sendbuf` may be `MPI_BOTTOM`.
+///
+/// # Safety
+/// The buffers and datatypes must describe memory that is valid for the call, and `size >= 2`.
+unsafe fn raw_ring_sendrecv(
+    comm: &SimpleCommunicator,
+    sendbuf: *const c_void,
+    sendcount: c_int,
+    sendtype: ffi::MPI_Datatype,
+    recvbuf: *mut c_void,
+    recvcount: c_int,
+    recvtype: ffi::MPI_Datatype,
+) {
+    let size = comm.size();
+    let rank = comm.rank();
+    check(
+        ffi::MPI_Sendrecv(
+            sendbuf,
+            sendcount,
+            sendtype,
+            (rank + 1) % size,
+            0,
+            recvbuf,
+            recvcount,
+            recvtype,
+            (rank + size - 1) % size,
+            0,
+            comm.as_raw(),
+            ffi::RSMPI_STATUS_IGNORE(),
+        ),
+        "MPI_Sendrecv",
+    );
+}
+
+/// Sends `Probe::of_rank(rank)` as one instance of `send_type` and receives the previous rank's
+/// as one instance of `recv_type`.
+fn probe_ring_exchange(
+    comm: &SimpleCommunicator,
+    send_type: ffi::MPI_Datatype,
+    recv_type: ffi::MPI_Datatype,
+) -> Probe {
+    let sent = Probe::of_rank(comm.rank());
+    let mut received = Probe::unset();
+    // SAFETY: both buffers are live `Probe`s, and both types describe fields of a `Probe`.
+    unsafe {
+        raw_ring_sendrecv(
+            comm,
+            &sent as *const Probe as *const c_void,
+            1,
+            send_type,
+            &mut received as *mut Probe as *mut c_void,
+            1,
+            recv_type,
+        )
+    };
+    received
+}
+
+/// One datatype argument of a constructor, as `MPI_Type_get_contents` must return it.
+enum Member {
+    /// A predefined datatype: the very same handle (MPI-4.1 section 5.1.13: "the returned datatype
+    /// is equal to that (constant) predefined datatype and cannot be freed").
+    Named(ffi::MPI_Datatype),
+    /// A derived datatype: some handle whose envelope has this combiner. The standard says it is a
+    /// new datatype object the caller frees, and leaves open whether a library makes a new object
+    /// or counts a reference (the advice to implementors), so only the combiner is checked.
+    Derived(fn() -> c_int),
+}
+
+/// What `MPI_Type_get_contents` must return for one datatype: the integers, the addresses and
+/// the datatypes, as the constructor was called (MPI-4.1 section 5.1.13).
+struct Contents {
+    ints: Vec<c_int>,
+    addrs: Vec<ffi::MPI_Aint>,
+    types: Vec<Member>,
+}
+
+/// Decodes `datatype` with `MPI_Type_get_contents`, sized from `MPI_Type_get_envelope` (the
+/// standard requires `max_* >= num_*` and the arrays are exactly that big), compares it with
+/// `expected`, and frees every returned handle that is not predefined. `datatype` must not be
+/// predefined: `MPI_Type_get_contents` of a `MPI_COMBINER_NAMED` type is erroneous, so it is
+/// never called on one.
+fn check_contents(datatype: ffi::MPI_Datatype, expected: &Contents, what: &str) {
+    let (combiner, ni, na, nd) = type_envelope_of(datatype);
+    assert_ne!(
+        combiner,
+        ffi::RSMPI_COMBINER_NAMED(),
+        "{what}: get_contents is erroneous on a predefined datatype"
+    );
+    assert_eq!(
+        (ni as usize, na as usize, nd as usize),
+        (
+            expected.ints.len(),
+            expected.addrs.len(),
+            expected.types.len()
+        ),
+        "{what}: envelope counts against the expected contents"
+    );
+    // Every slot starts at a value the call must overwrite: no handle is `usize::MAX`.
+    let mut ints: Vec<c_int> = vec![-1; ni as usize];
+    let mut addrs: Vec<ffi::MPI_Aint> = vec![-1; na as usize];
+    let mut types: Vec<ffi::MPI_Datatype> = vec![usize::MAX; nd as usize];
+    check(
+        unsafe {
+            ffi::MPI_Type_get_contents(
+                datatype,
+                ni,
+                na,
+                nd,
+                ints.as_mut_ptr(),
+                addrs.as_mut_ptr(),
+                types.as_mut_ptr(),
+            )
+        },
+        "MPI_Type_get_contents",
+    );
+    assert_eq!(ints, expected.ints, "{what}: integers");
+    assert_eq!(addrs, expected.addrs, "{what}: addresses");
+    for (i, (got, want)) in types.iter_mut().zip(&expected.types).enumerate() {
+        assert_ne!(*got, usize::MAX, "{what}: datatype {i} was written");
+        let (member_combiner, ..) = type_envelope_of(*got);
+        match want {
+            Member::Named(handle) => {
+                assert_eq!(*got, *handle, "{what}: datatype {i} is the same handle");
+                assert_eq!(
+                    member_combiner,
+                    ffi::RSMPI_COMBINER_NAMED(),
+                    "{what}: datatype {i} is predefined"
+                );
+            }
+            Member::Derived(accessor) => {
+                assert_eq!(member_combiner, accessor(), "{what}: datatype {i} combiner");
+            }
+        }
+        // Only a derived handle is freed; a predefined one comes back as itself and is never freed.
+        if member_combiner != ffi::RSMPI_COMBINER_NAMED() {
+            check(unsafe { ffi::MPI_Type_free(got) }, "MPI_Type_free");
+            assert_eq!(
+                *got,
+                ffi::RSMPI_DATATYPE_NULL(),
+                "{what}: MPI_Type_free of returned datatype {i}"
+            );
+        }
+    }
+}
+
 /// The scenario `derived_datatypes`: the integer-count and byte-displacement constructors,
 /// `MPI_Type_create_resized`, `dup`, `commit` and `free`, and the pack family on a derived
 /// datatype.
@@ -6937,8 +7154,185 @@ fn derived_datatypes(comm: &SimpleCommunicator) {
         assert_eq!(resized, null, "MPI_Type_free of the resized type");
     }
 
-    // `combiners_of_every_constructor`: every constructor of the scenario reports its combiner and
-    // the envelope counts. The counts are MPI-4.1 section 5.1.13, which lists per combiner:
+    // `UserDatatype::structured` (MPI-4.1 section 5.1.2, `MPI_Type_create_struct`) on `Probe`, built
+    // as `#[derive(Equivalence)]` expands it (`probe_datatype`). The ring compares the fields one by
+    // one: a field received from the wrong peer, or at the wrong offset, differs.
+    //
+    // The type map is `i32` at 0, three `i16` at 4, 6 and 8, and `f64` at 16, so the size is
+    // 4 + 3 * 2 + 8 = 18 (the 6 bytes between the `i16`s and the `f64` are a hole). Section 5.1.6:
+    // `lb = 0` and `ub = 16 + 8 = 24` from the type map, and "ϵ is the least nonnegative increment
+    // needed to round extent(Typemap) to the next multiple of max_i k_i", here `k = 8` (the `f64`).
+    // 24 is already a multiple of 8, so no padding is added and the extent 24 equals
+    // `size_of::<Probe>()` (`#[repr(C)]` pads a struct to a multiple of its largest alignment).
+    assert_eq!(
+        size_of::<Probe>(),
+        24,
+        "the layout the arithmetic above assumes"
+    );
+    let want = Probe::of_rank(previous);
+    let probe_type = probe_datatype();
+    assert_probe_fields(
+        probe_ring_exchange(comm, probe_type.as_raw(), probe_type.as_raw()),
+        want,
+        "structured",
+    );
+    let probe_size: i64 = 4 + 3 * 2 + 8;
+    assert_eq!(
+        type_layout_of(probe_type.as_raw(), "structured"),
+        (probe_size, 0, size_of::<Probe>() as i64),
+        "structured: (size, lb, extent)"
+    );
+
+    // The same layout through the raw `MPI_Type_create_struct`: blocks of 1, 3 and 1 of `i32`, `i16`
+    // and `f64`. It must have the same size and extent and move the same values. The members differ
+    // in size (4, 2 and 8 bytes), so a reordered or narrowed handle changes the size, the extent
+    // or the data.
+    let raw_struct_types = [
+        ffi::RSMPI_INT32_T(),
+        ffi::RSMPI_INT16_T(),
+        ffi::RSMPI_DOUBLE(),
+    ];
+    let mut raw_struct = null;
+    check(
+        unsafe {
+            ffi::MPI_Type_create_struct(
+                3,
+                [1, 3, 1].as_ptr(),
+                [
+                    offset_of!(Probe, a) as ffi::MPI_Aint,
+                    offset_of!(Probe, b) as ffi::MPI_Aint,
+                    offset_of!(Probe, c) as ffi::MPI_Aint,
+                ]
+                .as_ptr(),
+                raw_struct_types.as_ptr(),
+                &mut raw_struct,
+            )
+        },
+        "MPI_Type_create_struct",
+    );
+    assert_ne!(raw_struct, null, "MPI_Type_create_struct wrote a handle");
+    check(
+        unsafe { ffi::MPI_Type_commit(&mut raw_struct) },
+        "MPI_Type_commit",
+    );
+    assert_eq!(
+        type_layout_of(raw_struct, "raw struct"),
+        (probe_size, 0, size_of::<Probe>() as i64),
+        "raw struct: (size, lb, extent)"
+    );
+    assert_probe_fields(
+        probe_ring_exchange(comm, raw_struct, raw_struct),
+        want,
+        "raw struct",
+    );
+    // The two spellings describe the same signature: send one, receive with the other.
+    assert_probe_fields(
+        probe_ring_exchange(comm, raw_struct, probe_type.as_raw()),
+        want,
+        "raw struct to structured",
+    );
+    check(
+        unsafe { ffi::MPI_Type_free(&mut raw_struct) },
+        "MPI_Type_free",
+    );
+    assert_eq!(raw_struct, null, "MPI_Type_free of the raw struct");
+    drop(probe_type);
+
+    // `MPI_BOTTOM` (MPI-4.1 sections 2.5.6 and 5.1.12): a struct type with absolute displacements,
+    // the addresses of a local `[i32; 3]` and a local `f64` from `MPI_Get_address`, is sent with
+    // `buf = MPI_BOTTOM` and `count = 1`, and received through a relative struct of the same signature
+    // (three `i32`, one `f64`). The values differ per rank and per element. A `MPI_BOTTOM` that is
+    // not the null address shifts every absolute address and changes the values (or crashes).
+    {
+        #[repr(C)]
+        struct Landing {
+            ints: [i32; 3],
+            value: f64,
+        }
+        let local_ints: [i32; 3] = [1000 * rank + 101, 1000 * rank + 102, 1000 * rank + 103];
+        let local_value: f64 = f64::from(rank) + 0.25;
+        let (mut address_ints, mut address_value): (ffi::MPI_Aint, ffi::MPI_Aint) = (0, 0);
+        check(
+            unsafe {
+                ffi::MPI_Get_address(local_ints.as_ptr() as *const c_void, &mut address_ints)
+            },
+            "MPI_Get_address",
+        );
+        check(
+            unsafe {
+                ffi::MPI_Get_address(
+                    &local_value as *const f64 as *const c_void,
+                    &mut address_value,
+                )
+            },
+            "MPI_Get_address",
+        );
+        let members = [ffi::RSMPI_INT32_T(), ffi::RSMPI_DOUBLE()];
+        let make = |displacements: [ffi::MPI_Aint; 2]| {
+            let mut handle = null;
+            check(
+                unsafe {
+                    ffi::MPI_Type_create_struct(
+                        2,
+                        [3, 1].as_ptr(),
+                        displacements.as_ptr(),
+                        members.as_ptr(),
+                        &mut handle,
+                    )
+                },
+                "MPI_Type_create_struct",
+            );
+            check(
+                unsafe { ffi::MPI_Type_commit(&mut handle) },
+                "MPI_Type_commit",
+            );
+            handle
+        };
+        let mut absolute = make([address_ints, address_value]);
+        let mut relative = make([
+            offset_of!(Landing, ints) as ffi::MPI_Aint,
+            offset_of!(Landing, value) as ffi::MPI_Aint,
+        ]);
+        let mut landing = Landing {
+            ints: [-1; 3],
+            value: -1.0,
+        };
+        // SAFETY: the absolute type addresses `local_ints` and `local_value`, which are live; the
+        // relative type addresses the two fields of `landing`.
+        unsafe {
+            raw_ring_sendrecv(
+                comm,
+                ffi::RSMPI_BOTTOM() as *const c_void,
+                1,
+                absolute,
+                &mut landing as *mut Landing as *mut c_void,
+                1,
+                relative,
+            )
+        };
+        assert_eq!(
+            landing.ints,
+            [
+                1000 * previous + 101,
+                1000 * previous + 102,
+                1000 * previous + 103
+            ],
+            "MPI_BOTTOM: the absolute type's integers"
+        );
+        assert_eq!(
+            landing.value,
+            f64::from(previous) + 0.25,
+            "MPI_BOTTOM: the absolute type's double"
+        );
+        for handle in [&mut absolute, &mut relative] {
+            check(unsafe { ffi::MPI_Type_free(handle) }, "MPI_Type_free");
+            assert_eq!(*handle, null, "MPI_Type_free of a BOTTOM type");
+        }
+    }
+
+    // `combiners_of_every_constructor`: every constructor of the scenario reports its combiner, the
+    // envelope counts and the contents `MPI_Type_get_contents` decodes. The counts are MPI-4.1
+    // section 5.1.13, which lists per combiner:
     //   MPI_COMBINER_DUP            ni = 0,           na = 0, nd = 1
     //   MPI_COMBINER_CONTIGUOUS     ni = 1,           na = 0, nd = 1
     //   MPI_COMBINER_VECTOR         ni = 3,           na = 0, nd = 1
@@ -6947,59 +7341,102 @@ fn derived_datatypes(comm: &SimpleCommunicator) {
     //   MPI_COMBINER_HVECTOR        ni = 2,           na = 1, nd = 1
     //   MPI_COMBINER_HINDEXED       ni = count + 1,   na = count, nd = 1
     //   MPI_COMBINER_HINDEXED_BLOCK ni = 2,           na = count, nd = 1
+    //   MPI_COMBINER_STRUCT         ni = count + 1,   na = count, nd = count
     //   MPI_COMBINER_RESIZED        ni = 0,           na = 2, nd = 1
-    // `count` is the constructor's own `count` argument. Later constructors append rows.
+    // `count` is the constructor's own `count` argument. The same section gives where each
+    // constructor argument is returned: the integers in the order of the call (`count` first where
+    // the constructor has one, then the block lengths, then the integer displacements), the
+    // `MPI_Aint` arguments in `array_of_addresses`, and the old types in `array_of_datatypes`.
+    // Later constructors append rows.
     type Combiner = (
         &'static str,
         fn() -> UserDatatype,
         fn() -> c_int,
         (Count, Count, Count),
+        fn() -> Contents,
     );
     let combiners: Vec<Combiner> = vec![
         (
+            // The oldtype is the vector: derived, so a new datatype that is a vector.
             "dup",
             || UserDatatype::vector(3, 2, 4, &i32::equivalent_datatype()).dup(),
             ffi::RSMPI_COMBINER_DUP,
             (0, 0, 1),
+            || Contents {
+                ints: vec![],
+                addrs: vec![],
+                types: vec![Member::Derived(ffi::RSMPI_COMBINER_VECTOR)],
+            },
         ),
         (
             "contiguous",
             || UserDatatype::contiguous(5, &i32::equivalent_datatype()),
             ffi::RSMPI_COMBINER_CONTIGUOUS,
             (1, 0, 1),
+            || Contents {
+                ints: vec![5],
+                addrs: vec![],
+                types: vec![Member::Named(i32::equivalent_datatype().as_raw())],
+            },
         ),
         (
             "vector",
             || UserDatatype::vector(3, 2, 4, &i32::equivalent_datatype()),
             ffi::RSMPI_COMBINER_VECTOR,
             (3, 0, 1),
+            || Contents {
+                ints: vec![3, 2, 4],
+                addrs: vec![],
+                types: vec![Member::Named(i32::equivalent_datatype().as_raw())],
+            },
         ),
         (
-            // count = 3 blocks.
+            // count = 3 blocks: i[0] = count, then the block lengths, then the displacements.
             "indexed",
             || UserDatatype::indexed(&[2, 1, 3], &[5, 0, 9], &i32::equivalent_datatype()),
             ffi::RSMPI_COMBINER_INDEXED,
             (2 * 3 + 1, 0, 1),
+            || Contents {
+                ints: vec![3, 2, 1, 3, 5, 0, 9],
+                addrs: vec![],
+                types: vec![Member::Named(i32::equivalent_datatype().as_raw())],
+            },
         ),
         (
-            // count = 2 blocks.
+            // count = 2 blocks: i[0] = count, i[1] = blocklength, then the displacements.
             "indexed_block",
             || UserDatatype::indexed_block(2, &[6, 1], &i32::equivalent_datatype()),
             ffi::RSMPI_COMBINER_INDEXED_BLOCK,
             (2 + 2, 0, 1),
+            || Contents {
+                ints: vec![2, 2, 6, 1],
+                addrs: vec![],
+                types: vec![Member::Named(i32::equivalent_datatype().as_raw())],
+            },
         ),
         (
+            // The stride is in bytes, so it is the one address.
             "hvector",
             || UserDatatype::heterogeneous_vector(3, 1, 12, &i32::equivalent_datatype()),
             ffi::RSMPI_COMBINER_HVECTOR,
             (2, 1, 1),
+            || Contents {
+                ints: vec![3, 1],
+                addrs: vec![12],
+                types: vec![Member::Named(i32::equivalent_datatype().as_raw())],
+            },
         ),
         (
-            // count = 2 blocks.
+            // count = 2 blocks; the displacements are the addresses.
             "hindexed",
             || UserDatatype::heterogeneous_indexed(&[1, 2], &[16, 4], &i32::equivalent_datatype()),
             ffi::RSMPI_COMBINER_HINDEXED,
             (2 + 1, 2, 1),
+            || Contents {
+                ints: vec![2, 1, 2],
+                addrs: vec![16, 4],
+                types: vec![Member::Named(i32::equivalent_datatype().as_raw())],
+            },
         ),
         (
             // count = 2 blocks.
@@ -7007,9 +7444,15 @@ fn derived_datatypes(comm: &SimpleCommunicator) {
             || UserDatatype::heterogeneous_indexed_block(2, &[20, 0], &i32::equivalent_datatype()),
             ffi::RSMPI_COMBINER_HINDEXED_BLOCK,
             (2, 2, 1),
+            || Contents {
+                ints: vec![2, 2],
+                addrs: vec![20, 0],
+                types: vec![Member::Named(i32::equivalent_datatype().as_raw())],
+            },
         ),
         (
-            // The raw resized type, owned by a `UserDatatype` so that `Drop` frees it.
+            // The raw resized type, owned by a `UserDatatype` so that `Drop` frees it. Its oldtype is
+            // `contiguous(2)`, derived and already freed by `raw_resized_contiguous2`.
             "resized",
             || {
                 // SAFETY: a fresh, live, non-null handle that nothing else owns.
@@ -7017,13 +7460,40 @@ fn derived_datatypes(comm: &SimpleCommunicator) {
             },
             ffi::RSMPI_COMBINER_RESIZED,
             (0, 2, 1),
+            || Contents {
+                ints: vec![],
+                addrs: vec![-4, 16],
+                types: vec![Member::Derived(ffi::RSMPI_COMBINER_CONTIGUOUS)],
+            },
+        ),
+        (
+            // `Probe` as `probe_datatype` builds it: count = 3 fields, each a block of 1; the
+            // members are `i32`, a derived `contiguous(3)` of `i16` and `f64`.
+            "struct",
+            probe_datatype,
+            ffi::RSMPI_COMBINER_STRUCT,
+            (3 + 1, 3, 3),
+            || Contents {
+                ints: vec![3, 1, 1, 1],
+                addrs: vec![
+                    offset_of!(Probe, a) as ffi::MPI_Aint,
+                    offset_of!(Probe, b) as ffi::MPI_Aint,
+                    offset_of!(Probe, c) as ffi::MPI_Aint,
+                ],
+                types: vec![
+                    Member::Named(i32::equivalent_datatype().as_raw()),
+                    Member::Derived(ffi::RSMPI_COMBINER_CONTIGUOUS),
+                    Member::Named(f64::equivalent_datatype().as_raw()),
+                ],
+            },
         ),
     ];
-    for (name, make, combiner, counts) in &combiners {
+    for (name, make, combiner, counts, contents) in &combiners {
         let datatype = make();
         let (found, ints, addrs, types) = type_envelope_of(datatype.as_raw());
         assert_eq!(found, combiner(), "{name}: combiner");
         assert_eq!((ints, addrs, types), *counts, "{name}: envelope counts");
+        check_contents(datatype.as_raw(), &contents(), name);
     }
     // The accessors are pairwise distinct (the combiner of a predefined type included), so a row
     // that repeats another one's value cannot pass.
@@ -7031,8 +7501,9 @@ fn derived_datatypes(comm: &SimpleCommunicator) {
     seen.extend(
         combiners
             .iter()
-            .map(|(name, _, accessor, _)| (*name, accessor())),
+            .map(|(name, _, accessor, ..)| (*name, accessor())),
     );
+    assert_eq!(seen.len(), 11, "the named combiner and ten constructors");
     for (i, (first, first_value)) in seen.iter().enumerate() {
         for (second, second_value) in &seen[i + 1..] {
             assert_ne!(
@@ -7040,6 +7511,41 @@ fn derived_datatypes(comm: &SimpleCommunicator) {
                 "RSMPI_COMBINER accessors of {first} and {second} are equal"
             );
         }
+    }
+
+    // A struct whose member is a derived type: the vector of the first layout. Section 5.1.13: the
+    // datatypes returned for derived inputs are "new datatype objects ... freed with
+    // MPI_TYPE_FREE" (a library may count a reference instead; either way the member decodes as
+    // a vector and the original is untouched when the returned one is freed). The members are the
+    // vector (extent 40, see `layouts`) at byte 0 and two `i32` at byte 40.
+    {
+        let member = UserDatatype::vector(3, 2, 4, &int);
+        let nested = UserDatatype::structured(
+            &[1, 2],
+            &[0, 40],
+            &[
+                mpi::datatype::UncommittedDatatypeRef::from(&member),
+                mpi::datatype::UncommittedDatatypeRef::from(i32::equivalent_datatype()),
+            ],
+        );
+        check_contents(
+            nested.as_raw(),
+            &Contents {
+                ints: vec![2, 1, 2],
+                addrs: vec![0, 40],
+                types: vec![
+                    Member::Derived(ffi::RSMPI_COMBINER_VECTOR),
+                    Member::Named(int_raw),
+                ],
+            },
+            "struct with a vector member",
+        );
+        // The vector the struct was built from is still intact after the returned one was freed.
+        assert_eq!(
+            type_layout_of(member.as_raw(), "vector member"),
+            (6 * elem, 0, ((3 - 1) * 4 + 2) * elem),
+            "the member vector after freeing the returned datatype"
+        );
     }
 
     // The pack family on the vector (MPI-4.1 section 5.2): the packed bytes are

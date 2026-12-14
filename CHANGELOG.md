@@ -2,22 +2,31 @@
 
 ## Unreleased
 
+`UserDatatype::structured` (and `UncommittedUserDatatype::structured`) work under `mpi-native-sys-backend`, as do
+`MPI_Type_create_struct`, `MPI_Type_get_contents` and `RSMPI_COMBINER_STRUCT` through `ffi`. The two calls take arrays of
+datatype handles, so they are hand-written: the MPICH arm narrows the types array of `MPI_Type_create_struct` into a scratch
+that is never written back, and has `MPI_Type_get_contents` write its datatypes into a zeroed scratch, of which it widens the
+`num_datatypes` entries that `MPI_Type_get_envelope` reports; the other families pass the arrays through.
+`RSMPI_BOTTOM` is carried as a null pointer in every family. The scenario `derived_datatypes` sends a `#[repr(C)]` struct
+through `structured` (the call `#[derive(Equivalence)]` expands to) and through the raw call, decodes every constructor of
+the scenario with `MPI_Type_get_contents`, and sends a struct type with absolute displacements from `RSMPI_BOTTOM()`.
+`#[derive(Equivalence)]` itself is not run by CI: the scenario binary is built without the `derive` feature, and the macro's
+universe check does not hold in a host-initialized process.
+
 The byte-displacement constructors of `UserDatatype` and `UncommittedUserDatatype` (`heterogeneous_vector`,
 `heterogeneous_indexed` and `heterogeneous_indexed_block`) work under `mpi-native-sys-backend`, and so does
 `MPI_Type_create_resized` through `ffi`: the four calls are generated thunks (their `MPI_Aint` arguments are passed through,
 and each call writes only its new handle), and `RSMPI_COMBINER_HVECTOR`, `_HINDEXED`, `_HINDEXED_BLOCK` and `_RESIZED` (with their `_fn`
 twins) are carried. The scenario `derived_datatypes` sends each constructor's layout around a ring, and sends two
 instances of a resized type (`lb = -4`, `extent = 16`) from byte 4 of an array, so a wrong extent changes the data. It also
-reaches `MPI_Type_get_true_extent` and `MPI_Type_get_true_extent_x` for the first time. `structured` still panics and
-follows in a later change.
+reaches `MPI_Type_get_true_extent` and `MPI_Type_get_true_extent_x` for the first time.
 
 `UserDatatype` and `UncommittedUserDatatype` work under `mpi-native-sys-backend` for the integer-count constructors
 (`contiguous`, `vector`, `indexed` and `indexed_block`), for `Clone` (`MPI_Type_dup`) and for `Drop`
 (`MPI_Type_free`), as does `commit`: the seven calls are generated thunks, and `RSMPI_COMBINER_DUP`, `_CONTIGUOUS`,
 `_VECTOR`, `_INDEXED` and `_INDEXED_BLOCK` (with their `_fn` twins) are carried. The new scenario `derived_datatypes`
 sends each layout around a ring, checks sizes, extents and envelopes, and reaches the pack family
-(`MPI_Pack`, `MPI_Pack_external` with `external32`, and their inverses) for the first time. `structured` still
-panics and follows in a later change.
+(`MPI_Pack`, `MPI_Pack_external` with `external32`, and their inverses) for the first time.
 
 `RSMPI_ERRHANDLER_NULL` and `RSMPI_INFO_ENV` (with their `_fn` twins) are carried: the first two new rows of the
 constants table, no longer stubs. The `out_handles` scenario checks that `MPI_Errhandler_free` leaves

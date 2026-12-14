@@ -731,6 +731,10 @@ const_table! { addr;
         mpich: 10, ompi: 9, abi: 108,
         cite: sources!(headers),
     }
+    combiner_struct: c_int [RSMPI_COMBINER_STRUCT, RSMPI_COMBINER_STRUCT_fn -> c_int] {
+        mpich: 12, ompi: 11, abi: 110,
+        cite: sources!(headers),
+    }
     // `MPI_COMBINER_RESIZED` and `MPI_COMBINER_HINDEXED_BLOCK` follow the other combiners in this
     // order in the MPICH and Open MPI enums (MPICH adds `MPI_COMBINER_VALUE_INDEX` after them,
     // which no row carries). The standard ABI numbers `HINDEXED_BLOCK` (109) right after

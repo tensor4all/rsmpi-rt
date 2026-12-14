@@ -103,7 +103,12 @@ the rows says. `MPI_Type_create_hvector`, `MPI_Type_create_hindexed`, `MPI_Type_
 `MPI_Type_create_resized` (MPI-4.1 sections 5.1.2 and 5.1.7) are `ho` entries too; their `MPI_Aint` arguments put them in
 the `width` bucket, which the allowlist opens like the others, and `RSMPI_COMBINER_HVECTOR`, `_HINDEXED`,
 `_HINDEXED_BLOCK` and `_RESIZED` are rows of `consts.rs`. The standard ABI numbers `HINDEXED_BLOCK` before `STRUCT`,
-unlike the MPICH and Open MPI enums, so the rows carry values, not an order. `MPI_Type_create_struct` stays a stub.
+unlike the MPICH and Open MPI enums, so the rows carry values, not an order. `MPI_Type_create_struct` and
+`MPI_Type_get_contents` are hand-written (MPI-4.1 sections 5.1.2 and 5.1.13) because they take arrays of datatype
+handles, which are 32-bit `int`s in MPICH and pointers elsewhere: the MPICH arm narrows the caller's types array into a
+scratch it never writes back (`HandlesIn`), and has the library write the contents' datatypes into a zeroed scratch
+(`HandlesOut`), of which it widens exactly the `num_datatypes` entries that `MPI_Type_get_envelope` reports. The pointer
+families pass both arrays through. `RSMPI_COMBINER_STRUCT` is a row of `consts.rs`.
 The calls that complete several requests are hand-written too (scenario `status_arrays`): `MPI_Waitall`,
 `MPI_Testall`, `MPI_Waitsome`, `MPI_Testsome`, `MPI_Waitany` and `MPI_Testany`. The neutral `MPI_Status` has a
 stride of 80 bytes and the families' `MPI_Status` 20 (MPICH), 24 (Open MPI) and 32 (standard ABI), the value
@@ -149,8 +154,9 @@ MPI) and `10`/`11` (standard ABI), and in MPICH they are exported `int * const` 
 *contents* the loader reads. The status sentinels are the one exception: the neutral `MPI_Status`
 is converted at every call, so `MPI_STATUS_IGNORE` is the neutral null and the thunk recognises it
 before converting (`status_arg`). `MPI_BOTTOM`, `MPI_ERRCODES_IGNORE` and `MPI_ARGV(S)_NULL` are
-null in every family. Only `RSMPI_IN_PLACE`, `RSMPI_UNWEIGHTED` and `RSMPI_WEIGHTS_EMPTY` are
-carried so far (tested by the scenarios `in_place` and `dist_graph_weights`); the others stay
+null in every family. `RSMPI_IN_PLACE`, `RSMPI_UNWEIGHTED` and `RSMPI_WEIGHTS_EMPTY` are
+carried (tested by the scenarios `in_place` and `dist_graph_weights`), and so is `RSMPI_BOTTOM`: a hand-written
+null accessor with no library behind it (`Backing::Rust`), tested by the scenario `derived_datatypes`; the others stay
 stubs until a test can reach them, and `coverage.md` says why. `MPI_BUFFER_AUTOMATIC` (`-2` in
 MPICH, `2` in the standard ABI, not defined by Open MPI) has no accessor in the `mpi-rt-sys` surface,
 so it is not in `coverage.md`; it needs one together with a test of the automatic buffer (`MPI_Ibsend` itself is carried).

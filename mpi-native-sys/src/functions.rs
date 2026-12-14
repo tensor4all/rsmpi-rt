@@ -758,7 +758,8 @@ impl<T: Copy, const N: usize> Scratch<T, N> {
 }
 
 /// Requests (and statuses) per call that need no heap allocation: a halo exchange posts a handful
-/// of requests (4 to 26 neighbours in 2D and 3D), and 16 `c_int`s are 64 bytes of stack.
+/// of requests (4 to 26 neighbours in 2D and 3D), and 16 `c_int`s are 64 bytes of stack. The
+/// same size serves the datatype arrays of `HandlesIn`/`HandlesOut`.
 const REQUEST_SCRATCH: usize = 16;
 /// One status of the scratch array: room for the largest family's `MPI_Status` (32 bytes, the
 /// standard ABI), in `u64`s so that the library gets an 8-byte-aligned array. The scratch has one
@@ -915,6 +916,78 @@ impl RequestSlots {
     }
 }
 
+/// A handle array the library only reads (`const MPI_Datatype[]` of `MPI_Type_create_struct`), in
+/// the MPICH arm: the caller's `usize` handles narrowed to `c_int`s, **never written back** (the
+/// caller's array may be read-only). A null `caller` stays null and nothing is read, so the
+/// library sees, and rejects, the same null the caller passed. The pointer families pass the
+/// caller's array through and need none of this.
+struct HandlesIn {
+    buf: Scratch<c_int, REQUEST_SCRATCH>,
+    null: bool,
+}
+
+impl HandlesIn {
+    /// Narrows `n` handles from `caller` (`to_int`, which panics on a handle above 32 bits).
+    /// With a null `caller` nothing is read.
+    unsafe fn narrow(caller: *const usize, n: usize) -> Self {
+        if caller.is_null() {
+            return HandlesIn {
+                buf: Scratch::new(0),
+                null: true,
+            };
+        }
+        let mut buf = Scratch::<c_int, REQUEST_SCRATCH>::new(n);
+        let p = buf.as_mut_ptr();
+        for i in 0..n {
+            p.add(i).write(to_int(*caller.add(i)));
+        }
+        HandlesIn { buf, null: false }
+    }
+
+    /// The array for the library, or null when the caller's was null. Valid for as long as
+    /// `self` is neither moved nor dropped.
+    fn as_ptr(&mut self) -> *const c_int {
+        if self.null {
+            std::ptr::null()
+        } else {
+            self.buf.as_mut_ptr()
+        }
+    }
+}
+
+/// A handle array the library only writes (`MPI_Type_get_contents`'s `array_of_datatypes`), in
+/// the MPICH arm: `n` zeroed `c_int` slots, of which the first `k` are widened into the caller
+/// after a successful call. Slots past `k` are never copied, so the caller's memory there stays
+/// as it was, and the caller's array is never read.
+struct HandlesOut {
+    buf: Scratch<c_int, REQUEST_SCRATCH>,
+    n: usize,
+}
+
+impl HandlesOut {
+    fn zeroed(n: usize) -> Self {
+        let mut buf = Scratch::<c_int, REQUEST_SCRATCH>::new(n);
+        let p = buf.as_mut_ptr();
+        for i in 0..n {
+            // SAFETY: `i < n`, the scratch holds `n` elements.
+            unsafe { p.add(i).write(0) };
+        }
+        HandlesOut { buf, n }
+    }
+
+    fn as_mut_ptr(&mut self) -> *mut c_int {
+        self.buf.as_mut_ptr()
+    }
+
+    /// Widens the first `k.min(n)` slots into `caller` (`from_int`) and nothing else.
+    unsafe fn widen_into(mut self, caller: *mut usize, k: usize) {
+        let p = self.buf.as_mut_ptr();
+        for i in 0..k.min(self.n) {
+            *caller.add(i) = from_int(*p.add(i));
+        }
+    }
+}
+
 /// `MPI_Waitall(count, MPI_Request array_of_requests[], MPI_Status array_of_statuses[])`.
 ///
 /// A null `array_of_statuses` is `MPI_STATUSES_IGNORE`. The statuses are read back for all
@@ -987,6 +1060,159 @@ pub unsafe fn MPI_Startall(count: c_int, array_of_requests: *mut MPI_Request) ->
             // The crate is 64-bit only (`types.rs`): `*mut usize` and `*mut *mut c_void` point at
             // the same 8 bytes.
             f(count, array_of_requests as *mut *mut c_void)
+        }
+    }
+}
+
+/// `MPI_Type_create_struct(count, blocklengths, displacements, types, newtype)` (MPI-4.1 section
+/// 5.1.2).
+///
+/// The MPICH arm narrows the `count` handles of `array_of_types` into a `c_int` scratch
+/// ([`HandlesIn`]) and **writes nothing back to the types array**, which the standard declares
+/// `const`; the block lengths (`c_int`) and displacements (`MPI_Aint`) are the same in every
+/// family and pass through. `newtype` goes through a `c_int` slot that is copied to the caller
+/// only when the call returned 0, like the generated constructors (`ho`). The pointer families
+/// pass every argument, the types array included, through.
+pub unsafe fn MPI_Type_create_struct(
+    count: c_int,
+    array_of_blocklengths: *const c_int,
+    array_of_displacements: *const MPI_Aint,
+    array_of_types: *const MPI_Datatype,
+    newtype: *mut MPI_Datatype,
+) -> c_int {
+    let lib = loaded_for("MPI_Type_create_struct");
+    match lib.family {
+        Family::Mpich => {
+            type F = unsafe extern "C" fn(
+                c_int,
+                *const c_int,
+                *const MPI_Aint,
+                *const c_int,
+                *mut c_int,
+            ) -> c_int;
+            static FN: OnceLock<usize> = OnceLock::new();
+            let f: F =
+                std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Type_create_struct")));
+            let mut types = HandlesIn::narrow(array_of_types, array_len(count));
+            let mut handle: c_int = 0;
+            let rc = f(
+                count,
+                array_of_blocklengths,
+                array_of_displacements,
+                types.as_ptr(),
+                &mut handle,
+            );
+            if rc == 0 {
+                *newtype = from_int(handle);
+            }
+            rc
+        }
+        Family::OpenMpi | Family::StandardAbi => {
+            type F = unsafe extern "C" fn(
+                c_int,
+                *const c_int,
+                *const MPI_Aint,
+                *const *mut c_void,
+                *mut *mut c_void,
+            ) -> c_int;
+            static FN: OnceLock<usize> = OnceLock::new();
+            let f: F =
+                std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Type_create_struct")));
+            // The crate is 64-bit only (`types.rs`): `*const usize` and `*const *mut c_void`
+            // point at the same 8 bytes.
+            f(
+                count,
+                array_of_blocklengths,
+                array_of_displacements,
+                array_of_types as *const *mut c_void,
+                newtype as *mut *mut c_void,
+            )
+        }
+    }
+}
+
+/// `MPI_Type_get_contents(datatype, max_integers, max_addresses, max_datatypes, integers,
+/// addresses, datatypes)` (MPI-4.1 section 5.1.13).
+///
+/// Section 5.1.13: "The values given for `max_integers`, `max_addresses`, `max_large_counts`, and
+/// `max_datatypes` must be at least as large as the value returned in `num_integers`,
+/// `num_addresses`, `num_large_counts`, and `num_datatypes`, respectively, in the call
+/// `MPI_TYPE_GET_ENVELOPE` for the same datatype argument", so only the first `num_datatypes`
+/// entries of `array_of_datatypes` are meaningful after the call.
+///
+/// The MPICH arm lets the library write `max_datatypes` handles into a zeroed `c_int` scratch
+/// ([`HandlesOut`]), asks the carried `MPI_Type_get_envelope` for `num_datatypes` after a call that
+/// returned 0 (its failure code is returned), and widens exactly the first `num_datatypes`
+/// slots into the caller's array; the caller's memory past them is not touched and never read.
+/// The integer and address arrays (`c_int`, `MPI_Aint`) pass through in every family, and the
+/// pointer families pass the datatype array through too.
+pub unsafe fn MPI_Type_get_contents(
+    datatype: MPI_Datatype,
+    max_integers: c_int,
+    max_addresses: c_int,
+    max_datatypes: c_int,
+    array_of_integers: *mut c_int,
+    array_of_addresses: *mut MPI_Aint,
+    array_of_datatypes: *mut MPI_Datatype,
+) -> c_int {
+    let lib = loaded_for("MPI_Type_get_contents");
+    match lib.family {
+        Family::Mpich => {
+            type F = unsafe extern "C" fn(
+                c_int,
+                c_int,
+                c_int,
+                c_int,
+                *mut c_int,
+                *mut MPI_Aint,
+                *mut c_int,
+            ) -> c_int;
+            static FN: OnceLock<usize> = OnceLock::new();
+            let f: F =
+                std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Type_get_contents")));
+            let mut types = HandlesOut::zeroed(array_len(max_datatypes));
+            let rc = f(
+                to_int(datatype),
+                max_integers,
+                max_addresses,
+                max_datatypes,
+                array_of_integers,
+                array_of_addresses,
+                types.as_mut_ptr(),
+            );
+            if rc != 0 {
+                return rc;
+            }
+            let (mut ni, mut na, mut nd, mut combiner): (c_int, c_int, c_int, c_int) = (0, 0, 0, 0);
+            let rc = MPI_Type_get_envelope(datatype, &mut ni, &mut na, &mut nd, &mut combiner);
+            if rc != 0 {
+                return rc;
+            }
+            types.widen_into(array_of_datatypes, array_len(nd));
+            0
+        }
+        Family::OpenMpi | Family::StandardAbi => {
+            type F = unsafe extern "C" fn(
+                *mut c_void,
+                c_int,
+                c_int,
+                c_int,
+                *mut c_int,
+                *mut MPI_Aint,
+                *mut *mut c_void,
+            ) -> c_int;
+            static FN: OnceLock<usize> = OnceLock::new();
+            let f: F =
+                std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Type_get_contents")));
+            f(
+                to_ptr(datatype),
+                max_integers,
+                max_addresses,
+                max_datatypes,
+                array_of_integers,
+                array_of_addresses,
+                array_of_datatypes as *mut *mut c_void,
+            )
         }
     }
 }
@@ -1360,6 +1586,22 @@ mod tests {
         let _: unsafe fn(*mut MPI_Request) -> c_int = MPI_Request_free;
         let _: unsafe fn(c_int, *mut MPI_Request) -> c_int = MPI_Startall;
         let _: unsafe fn(
+            c_int,
+            *const c_int,
+            *const MPI_Aint,
+            *const MPI_Datatype,
+            *mut MPI_Datatype,
+        ) -> c_int = MPI_Type_create_struct;
+        let _: unsafe fn(
+            MPI_Datatype,
+            c_int,
+            c_int,
+            c_int,
+            *mut c_int,
+            *mut MPI_Aint,
+            *mut MPI_Datatype,
+        ) -> c_int = MPI_Type_get_contents;
+        let _: unsafe fn(
             *mut c_void,
             c_int,
             MPI_Datatype,
@@ -1469,6 +1711,43 @@ mod tests {
         assert!(!Scratch::<c_int, REQUEST_SCRATCH>::new(REQUEST_SCRATCH + 1).is_inline());
         assert!(Scratch::<StatusSlot, REQUEST_SCRATCH>::new(REQUEST_SCRATCH).is_inline());
         assert!(!Scratch::<StatusSlot, REQUEST_SCRATCH>::new(REQUEST_SCRATCH + 1).is_inline());
+    }
+
+    /// The two handle-array helpers copy and narrow, and need no library: this proves the copying
+    /// (order, count, null, the caller's memory past `k`), not that any library accepts the
+    /// narrowed handles.
+    #[test]
+    fn handle_arrays_narrow_in_order_and_widen_exactly_k() {
+        // `HandlesIn`: order and values survive, inline (3) and on the heap (40 > 16).
+        for n in [3usize, 40] {
+            let caller: Vec<usize> = (0..n).map(|i| 0x4c00_0100 + 7 * i).collect();
+            let mut narrowed = unsafe { HandlesIn::narrow(caller.as_ptr(), n) };
+            assert_eq!(narrowed.buf.is_inline(), n <= REQUEST_SCRATCH, "n {n}");
+            let p = narrowed.as_ptr();
+            assert!(!p.is_null());
+            let back: Vec<usize> = (0..n).map(|i| from_int(unsafe { *p.add(i) })).collect();
+            assert_eq!(back, caller, "n {n}");
+        }
+        // A null caller stays null, and nothing is read from it.
+        let mut null = unsafe { HandlesIn::narrow(std::ptr::null(), 5) };
+        assert!(null.as_ptr().is_null());
+        // `HandlesOut`: the library writes the slots, and `widen_into(caller, k)` copies exactly the
+        // first `k` of them; the rest of the caller's array keeps what it had.
+        for n in [3usize, 40] {
+            let k = n - 1;
+            let mut out = HandlesOut::zeroed(n);
+            let p = out.as_mut_ptr();
+            assert!((0..n).all(|i| unsafe { *p.add(i) } == 0), "n {n}: zeroed");
+            for i in 0..n {
+                unsafe { p.add(i).write(0x10 + i as c_int) };
+            }
+            let mut caller = vec![usize::MAX; n];
+            unsafe { out.widen_into(caller.as_mut_ptr(), k) };
+            let expected: Vec<usize> = (0..n)
+                .map(|i| if i < k { 0x10 + i } else { usize::MAX })
+                .collect();
+            assert_eq!(caller, expected, "n {n}");
+        }
     }
 
     /// The out-handle thunks keep the neutral signature of their panic stubs, and the `ho` and
