@@ -12,6 +12,8 @@
 #      ci/hide-symbol.py hides two carried names, next to a control run on the original.
 #   6. `tests/native_not_loaded.rs`: a carried call with no loadable library raises
 #      `UnsupportedMpiCall` (`NotLoaded`). It needs no MPI library and no launcher, so it never skips.
+#   7. `tests/native_derive_host.rs`: `#[derive(Equivalence)]` in a process whose host initialized
+#      MPI (built with the `derive` feature, under `mpiexec` with 2 and 4 ranks).
 #
 # Environment:
 #   MPIEXEC          launcher to use (default: mpiexec)
@@ -34,8 +36,9 @@ cargo test -p mpi-native-sys
 
 # A test binary's path comes from cargo's JSON messages: the `executable` field of the
 # compiler artifact of the named test target.
+# The features default to the backend alone; `find_binary_features` names more for one call.
 find_binary() {
-  messages=$(cargo test --no-default-features --features mpi-native-sys-backend \
+  messages=$(cargo test --no-default-features --features "${find_binary_features:-mpi-native-sys-backend}" \
     --test "$1" --no-run --message-format=json)
   if command -v jq >/dev/null 2>&1; then
     found=$(printf '%s\n' "${messages}" | jq -r --arg n "$1" \
@@ -483,3 +486,39 @@ run_not_loaded_scenario() {
   echo "native not-loaded scenario passed (five calls raised NotLoaded, the LoadError text shown once)"
 }
 run_not_loaded_scenario
+
+# `#[derive(Equivalence)]` where a host initialized MPI (tests/native_derive_host.rs, built with
+# the `derive` feature). The binary asserts its own results; the script requires every rank to
+# print each of the three `ok` lines, so a step that stopped running fails the leg. No library
+# is a skip only through the shared decision and the binary's own marker (check_record).
+run_derive_host_scenarios() {
+  if [ "${no_mpi_library}" -eq 1 ]; then
+    echo "no MPI library found; skipping the derive host scenarios"
+    return 0
+  fi
+  dh_log=$(mktemp)
+  dh_binary=$(find_binary_features=mpi-native-sys-backend,derive find_binary native_derive_host)
+  for n in 2 4; do
+    echo "--- ${MPIEXEC} -n ${n} native_derive_host"
+    rc=0
+    "${TIMEOUT}" 120 "${MPIEXEC}" -n "${n}" "${dh_binary}" >"${dh_log}" 2>&1 || rc=$?
+    cat "${dh_log}"
+    dh_fail() {
+      echo "native_derive_host (-n ${n}): $1" >&2
+      rm -f "${dh_log}"
+      exit 1
+    }
+    check_record "${dh_log}" "${n}" "native_derive_host" 0
+    [ "${rc}" -eq 0 ] || dh_fail "exited ${rc}, expected 0"
+    for dh_line in \
+      ': derive_host: ok: point-to-point and all-gather of a derived struct, every field checked$' \
+      ': derive_host: ok: a non-main thread is refused below Multiple, a built type is usable$' \
+      ': derive_host: ok: the pre-init and post-finalize panics are unchanged$'; do
+      [ "$(grep -ac "${dh_line}" "${dh_log}")" -eq "${n}" ] ||
+        dh_fail "every rank must report: ${dh_line}"
+    done
+  done
+  rm -f "${dh_log}"
+  echo "native derive host scenarios passed (2 and 4 ranks)"
+}
+run_derive_host_scenarios

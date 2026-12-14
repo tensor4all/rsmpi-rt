@@ -837,6 +837,18 @@ where
 
 #[doc(hidden)]
 pub mod internal {
+    /// Whether the calling thread is the one that initialized MPI, as the library reports it.
+    ///
+    /// # Standard section(s)
+    ///
+    /// 12.4.3
+    #[cfg(feature = "derive")]
+    fn is_thread_main() -> bool {
+        use crate::ffi;
+        let (_, flag) = unsafe { crate::with_uninitialized(|flag| ffi::MPI_Is_thread_main(flag)) };
+        flag != 0
+    }
+
     #[cfg(feature = "derive")]
     pub fn check_derive_equivalence_universe_state(type_name: &str) {
         use crate::environment::UNIVERSE_STATE;
@@ -856,8 +868,6 @@ pub mod internal {
             );
         }
 
-        let universe_state = universe_state.as_ref().unwrap();
-
         if crate::environment::is_finalized() {
             panic!(
                 "\n\
@@ -870,8 +880,15 @@ pub mod internal {
             );
         }
 
-        if crate::environment::threading_support() != crate::Threading::Multiple
-            && universe_state.main_thread != std::thread::current().id()
+        // `UNIVERSE_STATE` is set only by `mpi::initialize*`. In a process whose host (MPI.jl,
+        // mpi4py, ...) initialized MPI it stays `None`, and the library itself says which thread
+        // is the main one (`MPI_Is_thread_main`, the thread that initialized MPI).
+        let on_main_thread = match universe_state.as_ref() {
+            Some(state) => state.main_thread == std::thread::current().id(),
+            None => is_thread_main(),
+        };
+
+        if crate::environment::threading_support() != crate::Threading::Multiple && !on_main_thread
         {
             panic!(
                 "\n\
