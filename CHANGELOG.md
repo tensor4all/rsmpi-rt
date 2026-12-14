@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+`#[derive(Equivalence)]` works in a process where a host (MPI.jl, mpi4py) initialized MPI. Every derived type runs
+`mpi::datatype::internal::check_derive_equivalence_universe_state` once, and that function unwrapped the state that only
+`mpi::initialize*` records, so in such a process the first use of a derived type panicked with `called
+Option::unwrap() on a None value`, on both backends. When no such state is recorded, the check now asks the library which
+thread is the main one (`MPI_Is_thread_main`). The three panics are unchanged, with their texts (before `MPI_Init`, after
+`MPI_Finalize`, and a first use on a thread other than the main one when the threading level is below `Multiple`), and
+the `mpi::initialize*` path is untouched. The scenario `native_derive_host` initializes MPI through `ffi` and runs
+all of it, under the native backend.
+
 `MPI_Type_create_subarray` and `MPI_Type_create_darray` work under `mpi-native-sys-backend` through `ffi`, with
 `RSMPI_COMBINER_SUBARRAY`, `RSMPI_COMBINER_DARRAY`, `RSMPI_ORDER_C`, `RSMPI_ORDER_FORTRAN`, `RSMPI_DISTRIBUTE_BLOCK`,
 `_CYCLIC`, `_NONE` and `_DFLT_DARG` (with their `_fn` twins): the two calls are generated thunks that read their integer
@@ -21,8 +30,8 @@ that is never written back, and has `MPI_Type_get_contents` write its datatypes 
 `RSMPI_BOTTOM` is carried as a null pointer in every family. The scenario `derived_datatypes` sends a `#[repr(C)]` struct
 through `structured` (the call `#[derive(Equivalence)]` expands to) and through the raw call, decodes every constructor of
 the scenario with `MPI_Type_get_contents`, and sends a struct type with absolute displacements from `RSMPI_BOTTOM()`.
-`#[derive(Equivalence)]` itself is not run by CI: the scenario binary is built without the `derive` feature, and the macro's
-universe check does not hold in a host-initialized process.
+`#[derive(Equivalence)]` itself is run by the separate scenario `native_derive_host` (built with the `derive` feature), not by
+`derived_datatypes`.
 
 The byte-displacement constructors of `UserDatatype` and `UncommittedUserDatatype` (`heterogeneous_vector`,
 `heterogeneous_indexed` and `heterogeneous_indexed_block`) work under `mpi-native-sys-backend`, and so does
