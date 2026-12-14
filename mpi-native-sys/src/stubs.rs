@@ -247,36 +247,6 @@ pub unsafe fn MPI_Group_f2c(group: MPI_Fint) -> MPI_Group {
     crate::stub("MPI_Group_f2c")
 }
 
-pub unsafe fn MPI_Ialltoallw(
-    sendbuf: *const c_void,
-    sendcounts: *const c_int,
-    sdispls: *const c_int,
-    sendtypes: *const MPI_Datatype,
-    recvbuf: *mut c_void,
-    recvcounts: *const c_int,
-    rdispls: *const c_int,
-    recvtypes: *const MPI_Datatype,
-    comm: MPI_Comm,
-    request: *mut MPI_Request,
-) -> c_int {
-    crate::stub("MPI_Ialltoallw")
-}
-
-pub unsafe fn MPI_Ineighbor_alltoallw(
-    sendbuf: *const c_void,
-    sendcounts: *const c_int,
-    sdispls: *const MPI_Aint,
-    sendtypes: *const MPI_Datatype,
-    recvbuf: *mut c_void,
-    recvcounts: *const c_int,
-    rdispls: *const MPI_Aint,
-    recvtypes: *const MPI_Datatype,
-    comm: MPI_Comm,
-    request: *mut MPI_Request,
-) -> c_int {
-    crate::stub("MPI_Ineighbor_alltoallw")
-}
-
 pub unsafe fn MPI_Info_c2f(info: MPI_Info) -> MPI_Fint {
     crate::stub("MPI_Info_c2f")
 }

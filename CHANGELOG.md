@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+`MPI_Ialltoallw` and `MPI_Ineighbor_alltoallw` work under `mpi-native-sys-backend` through `ffi`. The MPICH arm narrows the datatype
+arrays into heap arrays before the call and, once the post succeeded, keeps them in a table keyed by the request until a completion
+call reports it complete (`MPI_Wait`, `MPI_Test` and the six array forms; the entry of an element whose handle was not
+`MPI_REQUEST_NULL` before the call and is afterwards is released, whatever the return code), because MPI-4.1 section 6.12 lets the
+library read them until then. Only the MPICH arm allocates; the other families pass the caller's arrays through. `MPI_Request_free`
+on a pending request that holds arrays is refused before the library is called, with a panic carrying the new
+`UnsupportedReason::PendingCollective` (an addition to the `#[non_exhaustive]` enum); the request is unchanged and must still be
+completed. The new function `mpi_native_sys::held_datatype_arrays()` counts the requests that hold arrays, and the scenario binary
+requires it to be 0 at the end. The scenario `w_collectives` gains the nonblocking steps (every completion form, an `MPI_Test` that
+does not complete, `MPI_ERR_IN_STATUS`, `MPI_UNDEFINED` and the refusal), and the two MPICH legs of `native.yml` run it under valgrind
+(`RSMPI_NATIVE_VALGRIND=1` in `ci/run-native-scenarios.sh`, with `--undef-value-errors=no`) as a guard against a late read of the freed arrays.
+
 `MPI_Alltoallw` and `MPI_Neighbor_alltoallw` work under `mpi-native-sys-backend` through `ffi`. Both take an array of datatype
 handles per direction, so they are hand-written: the MPICH arm asks the library how many peers the call has (the size of the
 remote group on an inter-communicator, else of the communicator; for the neighbour form `2 * ndims` on a Cartesian communicator,
@@ -13,7 +25,6 @@ send and the receive side) and checks every byte of the receive buffer, against 
 in the slots of `MPI_PROC_NULL`. It runs the exchange on a communicator, in place (with `sendtypes` of `usize::MAX` and counts and
 displacements of -1), on an inter-communicator of `{0}` and `{1..size-1}` (the two groups differ in size from 3 ranks on; of the CI runs, only the one with 4 ranks), and
 on a Cartesian, a graph and a distributed graph communicator (a star, with in- and out-degree different on every rank).
-`MPI_Ialltoallw` and `MPI_Ineighbor_alltoallw` stay stubs until a follow-up change: their narrowed arrays must live until completion.
 
 `#[derive(Equivalence)]` works in a process where a host (MPI.jl, mpi4py) initialized MPI. Every derived type runs
 `mpi::datatype::internal::check_derive_equivalence_universe_state` once, and that function unwrapped the state that only

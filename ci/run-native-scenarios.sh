@@ -3,7 +3,7 @@
 #
 #   1. the unit tests of `mpi-native-sys` (no MPI library needed),
 #   2. the host-initialized scenario test `tests/native_collectives.rs` under `mpiexec` with 2 and
-#      4 ranks. It must exit 0 on every rank: every scenario `ok` and zero stub hits,
+#      4 ranks. It must exit 0 on every rank: every scenario `ok` and no unexpected stub hit,
 #   3. the symbol guard (ci/check-native-symbols.sh) on the main run's library,
 #   4. the pre-MPI_Init failure reproduction and the `MPI_Abort` scenarios
 #      (`tests/native_abort.rs`),
@@ -14,6 +14,8 @@
 #      `UnsupportedMpiCall` (`NotLoaded`). It needs no MPI library and no launcher, so it never skips.
 #   7. `tests/native_derive_host.rs`: `#[derive(Equivalence)]` in a process whose host initialized
 #      MPI (built with the `derive` feature, under `mpiexec` with 2 and 4 ranks).
+#   8. only with RSMPI_NATIVE_VALGRIND=1 (the MPICH legs): the scenario `w_collectives` under
+#      valgrind memcheck with 2 and 4 ranks, which fails on any memory error valgrind reports.
 #
 # Environment:
 #   MPIEXEC          launcher to use (default: mpiexec)
@@ -22,6 +24,9 @@
 #   RSMPI_NATIVE_EXPECT_FAMILY
 #                    mpich-abi, openmpi-abi or standard-abi: the scenarios fail unless the
 #                    loader resolved this family (and when no library is found at all)
+#   RSMPI_NATIVE_VALGRIND
+#                    1 runs the valgrind stage (needs valgrind on PATH, fails without it); unset
+#                    or any other value skips the stage
 
 set -e
 
@@ -206,7 +211,8 @@ log=$(mktemp)
 preinit_log=$(mktemp)
 abort_log=$(mktemp)
 notexp_log=$(mktemp)
-trap 'rm -f "${log}" "${preinit_log}" "${abort_log}" "${notexp_log}"; [ -z "${marker_dir:-}" ] || rm -rf "${marker_dir}"; [ -z "${patched_dir:-}" ] || rm -rf "${patched_dir}"' EXIT
+vg_log=$(mktemp)
+trap 'rm -f "${log}" "${preinit_log}" "${abort_log}" "${notexp_log}" "${vg_log}"; [ -z "${marker_dir:-}" ] || rm -rf "${marker_dir}"; [ -z "${patched_dir:-}" ] || rm -rf "${patched_dir}"; [ -z "${vg_dir:-}" ] || rm -rf "${vg_dir}"' EXIT
 # The skip decision, made once from the first main run and shared by every later run and stage:
 # no MPI library at all (the scenario binary printed its skip marker, no `MPI library:` record,
 # and no family is expected). The later stages skip on it and never decide on their own, so a
@@ -240,6 +246,72 @@ echo "native scenarios passed on 2 and 4 ranks"
 
 # Symbol guard: every carried thunk must be exported by the library the scenarios loaded.
 ci/check-native-symbols.sh "${log}"
+
+# The valgrind stage (RSMPI_NATIVE_VALGRIND=1, the MPICH legs): `w_collectives` under memcheck.
+# On the MPICH ABI the backend keeps the narrowed datatype arrays of `MPI_Ialltoallw` and
+# `MPI_Ineighbor_alltoallw` until the request completes (mpi-native-sys/src/held.rs). The stage
+# guards against a late read of a freed array if one happens: memcheck runs libmpi's own loads,
+# which a Rust-side check cannot see. A clean run does not show that the library never reads
+# late; a mutation (a deliberate late read) shows that the stage catches one.
+#
+# Flags: `--undef-value-errors=no` drops every report of an uninitialised value, in Rust and in
+# the MPI library (the UCX wire-up of some images reports them on clean runs); invalid reads,
+# invalid writes and invalid frees stay errors. `--leak-check=no`: leaks are not checked
+# (`held_datatype_arrays()` is the check for the table). `--error-exitcode=99` makes an error
+# valgrind found a nonzero status of the rank. Only `w_collectives` runs, because valgrind's x87
+# emulation fails `all_reduce_long_double`.
+#
+# Fails closed, with every log printed: valgrind missing while the stage is enabled, a launcher
+# status other than 0 (99 is an error valgrind found), a failed `check_record`, not exactly `n`
+# valgrind logs, a log without `ERROR SUMMARY: 0 errors from 0 contexts`, and not `n` lines
+# `rank <r>: w_collectives: ok` (one per rank). It skips only on the shared `no_mpi_library`
+# decision.
+run_valgrind_scenario() {
+  if [ "${RSMPI_NATIVE_VALGRIND:-}" != 1 ]; then
+    return 0
+  fi
+  if [ "${no_mpi_library}" -eq 1 ]; then
+    echo "no MPI library found; skipping the valgrind stage"
+    return 0
+  fi
+  if ! command -v valgrind >/dev/null 2>&1; then
+    echo "RSMPI_NATIVE_VALGRIND=1 but valgrind is not on PATH" >&2
+    exit 1
+  fi
+  for n in 2 4; do
+    vg_dir=$(mktemp -d)
+    vg_fail() {
+      echo "valgrind stage (-n ${n}): $1" >&2
+      for vg_file in "${vg_dir}"/*; do
+        [ -e "${vg_file}" ] || continue
+        echo "=== ${vg_file}" >&2
+        cat "${vg_file}" >&2
+      done
+      exit 1
+    }
+    echo "--- ${MPIEXEC} -n ${n} valgrind native_collectives w_collectives"
+    rc=0
+    "${TIMEOUT}" 300 env RSMPI_NATIVE_WATCHDOG_SECS=240 "${MPIEXEC}" -n "${n}" \
+      valgrind --undef-value-errors=no --error-exitcode=99 --leak-check=no \
+      --log-file="${vg_dir}/vg.%p" "${binary}" w_collectives >"${vg_log}" 2>&1 || rc=$?
+    cat "${vg_log}"
+    [ "${rc}" -eq 0 ] || vg_fail "launcher status ${rc} (99 is an error valgrind found, 124 a timeout)"
+    check_record "${vg_log}" "${n}" "native_collectives under valgrind" 0
+    vg_logs=$(find "${vg_dir}" -type f -name 'vg.*' | wc -l | tr -d ' ')
+    [ "${vg_logs}" -eq "${n}" ] || vg_fail "expected ${n} valgrind logs, found ${vg_logs}"
+    for vg_file in "${vg_dir}"/vg.*; do
+      grep -aq 'ERROR SUMMARY: 0 errors from 0 contexts' "${vg_file}" ||
+        vg_fail "${vg_file} lacks 'ERROR SUMMARY: 0 errors from 0 contexts'"
+      grep -a 'ERROR SUMMARY' "${vg_file}"
+    done
+    vg_ok=$(grep -acE '^rank [0-9]+: w_collectives: ok$' "${vg_log}" || true)
+    [ "${vg_ok}" -eq "${n}" ] || vg_fail "expected ${n} 'w_collectives: ok' lines, found ${vg_ok}"
+    echo "valgrind stage (-n ${n}): ${n} valgrind logs without errors and ${vg_ok} 'w_collectives: ok' lines"
+    rm -rf "${vg_dir}"
+    vg_dir=
+  done
+}
+run_valgrind_scenario
 
 # Pre-MPI_Init failure reproduction (issue #32): rank 0 exits 1 before `MPI_Init_thread` while
 # rank 1 proceeds. The job must end by one of three documented endings; the outer cap alone

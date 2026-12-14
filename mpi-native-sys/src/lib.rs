@@ -26,6 +26,7 @@ pub mod constants;
 pub mod consts;
 pub mod detect;
 pub mod functions;
+mod held;
 pub mod loader;
 mod stubs;
 pub mod types;
@@ -64,6 +65,14 @@ pub use types::*;
 ///     unloaded.to_string(),
 ///     "MPI_Comm_rank cannot run: no MPI library is loaded"
 /// );
+/// let pending = UnsupportedMpiCall::new("Request_free", UnsupportedReason::PendingCollective);
+/// assert_eq!(
+///     pending.to_string(),
+///     "MPI_Request_free is refused on a pending MPI_Ialltoallw or MPI_Ineighbor_alltoallw request: \
+///      MPI-4.1 section 6.12 makes it erroneous, and the backend keeps the request's datatype arrays \
+///      until a completion call reports it complete; the request is unchanged and must still be \
+///      completed with MPI_Wait, MPI_Test or their array forms"
+/// );
 /// ```
 ///
 /// `#[non_exhaustive]`, so other crates build one with [`UnsupportedMpiCall::new`] and fields
@@ -92,6 +101,11 @@ pub enum UnsupportedReason {
     /// first lookup (`MPI_NATIVE_LIB` or the soname search) found none it could use. The
     /// `LoadError` text goes to stderr once; [`loader::standalone`] returns it as its `Err`.
     NotLoaded,
+    /// `MPI_Request_free` on a pending `MPI_Ialltoallw` or `MPI_Ineighbor_alltoallw` request whose
+    /// narrowed datatype arrays the backend still holds (MPICH ABI only). The library is not
+    /// called and the request is unchanged: complete it with `MPI_Wait`, `MPI_Test` or their array
+    /// forms.
+    PendingCollective,
 }
 
 impl UnsupportedMpiCall {
@@ -120,6 +134,11 @@ impl std::fmt::Display for UnsupportedMpiCall {
             UnsupportedReason::NotLoaded => {
                 write!(f, "MPI_{} cannot run: no MPI library is loaded", self.name)
             }
+            UnsupportedReason::PendingCollective => write!(
+                f,
+                "MPI_{} is refused on a pending MPI_Ialltoallw or MPI_Ineighbor_alltoallw request: MPI-4.1 section 6.12 makes it erroneous, and the backend keeps the request's datatype arrays until a completion call reports it complete; the request is unchanged and must still be completed with MPI_Wait, MPI_Test or their array forms",
+                self.name
+            ),
         }
     }
 }
@@ -131,6 +150,15 @@ static STUB_HITS: AtomicUsize = AtomicUsize::new(0);
 /// reaches a stub fails CI instead of a user's session.
 pub fn stub_hits() -> usize {
     STUB_HITS.load(Ordering::SeqCst)
+}
+
+/// How many MPICH-ABI `MPI_Ialltoallw`/`MPI_Ineighbor_alltoallw` requests still hold the
+/// backend's narrowed datatype arrays: posted, not yet reported complete by a completion call.
+/// Always 0 on the Open MPI ABI and the standard ABI. The scenarios check that it returns to 0;
+/// a non-zero value at the end of a program means a request was completed outside this backend
+/// (for example by the host's own `MPI_Wait`), or never completed.
+pub fn held_datatype_arrays() -> usize {
+    held::HELD.len()
 }
 
 /// The one place that counts and panics with a typed payload.
@@ -161,6 +189,12 @@ pub(crate) fn not_exported(name: &'static str) -> ! {
 /// Raise the failed load for the carried call `name`: no MPI library is loaded.
 pub(crate) fn not_loaded(name: &'static str) -> ! {
     raise(name, UnsupportedReason::NotLoaded)
+}
+
+/// Raise the refusal of `MPI_Request_free` on a pending collective request that holds datatype
+/// arrays.
+pub(crate) fn refuse_pending_collective(name: &'static str) -> ! {
+    raise(name, UnsupportedReason::PendingCollective)
 }
 
 /// The calls refused while a host owns MPI.
@@ -203,24 +237,10 @@ mod tests {
             // The ops of one-sided accumulate stay stubs (windows are not carried).
             "REPLACE_fn" => RSMPI_REPLACE_fn(),
             "NO_OP_fn" => RSMPI_NO_OP_fn(),
-            // The nonblocking collectives are carried except the `w` forms, whose datatype arrays
-            // must outlive the call and need a table of their own (neighbours of `MPI_Ialltoallv`
-            // and `MPI_Ineighbor_alltoallv`).
-            "Ialltoallw" => MPI_Ialltoallw(
-                std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(),
-                std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), 0,
-                std::ptr::null_mut(),
-            ),
-            "Ineighbor_alltoallw" => MPI_Ineighbor_alltoallw(
-                std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(),
-                std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), 0,
-                std::ptr::null_mut(),
-            ),
             // Neighbours of `MPI_Wait` and `MPI_Test`: the Fortran request conversions stay stubs.
             "Request_c2f" => MPI_Request_c2f(0),
-            // No case for `MPI_Alltoallv`: its blocking neighbours, `MPI_Alltoallw` and
-            // `MPI_Neighbor_alltoallw`, are carried, and the only stubs next to it are the two
-            // nonblocking `w` forms above.
+            // No case for `MPI_Alltoallv` or the `w` forms (blocking and nonblocking): all are
+            // carried, so none has a stub neighbour left to check here.
         };
         for (name, call) in cases {
             let before = stub_hits();

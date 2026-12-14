@@ -113,7 +113,7 @@ array narrowed to `int`, and both are copied back. `MPI_Status_set_elements`, `_
 and define no source, tag or error, so the thunk passes the caller's status to the library and reads nothing
 back. The nonblocking collectives produce a request as well: the sixteen `MPI_I*` collectives, the four
 `MPI_Ineighbor_*` forms without `w` and `MPI_Comm_idup` are carried (scenario `nonblocking_collectives`).
-`MPI_Alltoallw` and `MPI_Neighbor_alltoallw` are carried too (scenario `w_collectives`). `MPI_Ialltoallw` and `MPI_Ineighbor_alltoallw` stay stubs: their datatype arrays must outlive the call and need a table of their own, which a follow-up change adds.
+`MPI_Alltoallw`, `MPI_Neighbor_alltoallw`, `MPI_Ialltoallw` and `MPI_Ineighbor_alltoallw` are carried too (scenario `w_collectives`). On the MPICH ABI the nonblocking pair keeps its narrowed datatype arrays until a completion call reports the request complete, so `MPI_Request_free` on such a pending request is refused (a panic with `UnsupportedReason::PendingCollective`, MPI-4.1 section 6.12 makes it erroneous); `mpi_native_sys::held_datatype_arrays()` counts the requests that still hold arrays.
 `MPI_Request_free`, `MPI_Cancel`, `MPI_Ibsend`, `MPI_Irsend`, `MPI_Imrecv` and `RSMPI_BSEND_OVERHEAD`
 are carried as well (scenario `request_lifecycle`). `MPI_Request_free` and `MPI_Imrecv` write their in/out handle
 back whatever the return code is, like `MPI_Wait`. The persistent point-to-point requests are carried too

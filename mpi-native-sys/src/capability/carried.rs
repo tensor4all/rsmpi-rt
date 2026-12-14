@@ -315,6 +315,7 @@ pub static CARRIED: &[(&str, Backing)] = &[
     ("MPI_Iallreduce", Backing::Symbol("MPI_Iallreduce")),
     ("MPI_Ialltoall", Backing::Symbol("MPI_Ialltoall")),
     ("MPI_Ialltoallv", Backing::Symbol("MPI_Ialltoallv")),
+    ("MPI_Ialltoallw", Backing::Symbol("MPI_Ialltoallw")),
     ("MPI_Ibarrier", Backing::Symbol("MPI_Ibarrier")),
     ("MPI_Ibcast", Backing::Symbol("MPI_Ibcast")),
     ("MPI_Ibsend", Backing::Symbol("MPI_Ibsend")),
@@ -338,6 +339,10 @@ pub static CARRIED: &[(&str, Backing)] = &[
     (
         "MPI_Ineighbor_alltoallv",
         Backing::Symbol("MPI_Ineighbor_alltoallv"),
+    ),
+    (
+        "MPI_Ineighbor_alltoallw",
+        Backing::Symbol("MPI_Ineighbor_alltoallw"),
     ),
     ("MPI_Info_create", Backing::Symbol("MPI_Info_create")),
     ("MPI_Info_delete", Backing::Symbol("MPI_Info_delete")),
@@ -1084,8 +1089,6 @@ pub static STUBS: &[&str] = &[
     "MPI_Grequest_start",
     "MPI_Group_c2f",
     "MPI_Group_f2c",
-    "MPI_Ialltoallw",
-    "MPI_Ineighbor_alltoallw",
     "MPI_Info_c2f",
     "MPI_Info_f2c",
     "MPI_Init",
