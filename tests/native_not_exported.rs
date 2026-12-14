@@ -214,7 +214,7 @@ fn assert_availability(name: &str, expected: Availability, when: &str) {
 fn assert_unchanged_answers(when: &str) {
     assert_availability("RSMPI_COMM_WORLD", Availability::Available, when);
     assert_availability(
-        "MPI_Alltoallw",
+        "MPI_Comm_spawn_multiple",
         Availability::Unsupported(UnsupportedReason::Stub),
         when,
     );

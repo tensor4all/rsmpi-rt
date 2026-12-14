@@ -25,20 +25,6 @@ pub unsafe fn MPIX_Query_ze_support() -> c_int {
     crate::stub("MPIX_Query_ze_support")
 }
 
-pub unsafe fn MPI_Alltoallw(
-    sendbuf: *const c_void,
-    sendcounts: *const c_int,
-    sdispls: *const c_int,
-    sendtypes: *const MPI_Datatype,
-    recvbuf: *mut c_void,
-    recvcounts: *const c_int,
-    rdispls: *const c_int,
-    recvtypes: *const MPI_Datatype,
-    comm: MPI_Comm,
-) -> c_int {
-    crate::stub("MPI_Alltoallw")
-}
-
 pub unsafe fn MPI_Comm_accept(
     port_name: *const c_char,
     info: MPI_Info,
@@ -309,20 +295,6 @@ pub unsafe fn MPI_Message_c2f(message: MPI_Message) -> MPI_Fint {
 
 pub unsafe fn MPI_Message_f2c(message: MPI_Fint) -> MPI_Message {
     crate::stub("MPI_Message_f2c")
-}
-
-pub unsafe fn MPI_Neighbor_alltoallw(
-    sendbuf: *const c_void,
-    sendcounts: *const c_int,
-    sdispls: *const MPI_Aint,
-    sendtypes: *const MPI_Datatype,
-    recvbuf: *mut c_void,
-    recvcounts: *const c_int,
-    rdispls: *const MPI_Aint,
-    recvtypes: *const MPI_Datatype,
-    comm: MPI_Comm,
-) -> c_int {
-    crate::stub("MPI_Neighbor_alltoallw")
 }
 
 pub unsafe fn MPI_Op_c2f(op: MPI_Op) -> MPI_Fint {

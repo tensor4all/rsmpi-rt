@@ -140,7 +140,12 @@ The nonblocking collectives and `MPI_Comm_idup` (scenario `nonblocking_collectiv
 writes both handles after the implementation returned), so the MPICH arm's slot copy at return is correct; the pointer
 families pass the caller's pointer through. The communicator may be used only after the request completed (MPI-4.1
 section 7.4.2). `MPI_Ialltoallw` and `MPI_Ineighbor_alltoallw`
-stay stubs: their datatype arrays need the handle-array path.
+stay stubs until a follow-up change: the MPICH arm narrows their datatype arrays, and the nonblocking calls need those copies until completion.
+The blocking `MPI_Alltoallw` and `MPI_Neighbor_alltoallw` are hand-written (`functions.rs`): the MPICH arm asks the library
+for the array lengths (the size of the remote group on an inter-communicator, `2 * ndims` on a Cartesian communicator, the
+degrees of a graph or distributed graph), narrows the two datatype arrays into scratch that is dropped at return (the call has
+completed by then), and under `MPI_IN_PLACE` passes the narrowed `recvtypes` in place of `sendtypes`, which the standard says
+is ignored. The scenario `w_collectives` runs both.
 Names stay stubs when they take callbacks, handle arrays, `MPI_Status` out-pointers that are not in
 `STATUS_OUT`, single-handle out-pointers that are not in the `OUT_HANDLE_KINDS` table, `MPI_Fint` or an `MPI_File` that is not in
 `FILE_NAMES`, or are `MPIX_*` extensions (a missing

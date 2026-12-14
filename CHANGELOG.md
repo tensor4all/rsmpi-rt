@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+`MPI_Alltoallw` and `MPI_Neighbor_alltoallw` work under `mpi-native-sys-backend` through `ffi`. Both take an array of datatype
+handles per direction, so they are hand-written: the MPICH arm asks the library how many peers the call has (the size of the
+remote group on an inter-communicator, else of the communicator; for the neighbour form `2 * ndims` on a Cartesian communicator,
+the neighbour count on a graph, the out- and in-degree on a distributed graph, nothing without a topology), narrows that many
+handles of each array into scratch that is never written back and dropped when the call returns, and under `MPI_IN_PLACE`
+passes `recvtypes` in place of the ignored `sendtypes`. The other families pass every argument through. The scenario
+`w_collectives` gives every peer its own datatype (two `MPI_INT32_T`, or a vector of two `i32` with a stride that differs between the
+send and the receive side) and checks every byte of the receive buffer, against a sentinel outside the received elements and
+in the slots of `MPI_PROC_NULL`. It runs the exchange on a communicator, in place (with `sendtypes` of `usize::MAX` and counts and
+displacements of -1), on an inter-communicator of `{0}` and `{1..size-1}` (the two groups differ in size from 3 ranks on; of the CI runs, only the one with 4 ranks), and
+on a Cartesian, a graph and a distributed graph communicator (a star, with in- and out-degree different on every rank).
+`MPI_Ialltoallw` and `MPI_Ineighbor_alltoallw` stay stubs until a follow-up change: their narrowed arrays must live until completion.
+
 `#[derive(Equivalence)]` works in a process where a host (MPI.jl, mpi4py) initialized MPI. Every derived type runs
 `mpi::datatype::internal::check_derive_equivalence_universe_state` once, and that function unwrapped the state that only
 `mpi::initialize*` records, so in such a process the first use of a derived type panicked with `called

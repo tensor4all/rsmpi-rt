@@ -112,8 +112,8 @@ array narrowed to `int`, and both are copied back. `MPI_Status_set_elements`, `_
 `_set_cancelled` are carried as well (scenario `status_set`): they change the library's own bytes of a status
 and define no source, tag or error, so the thunk passes the caller's status to the library and reads nothing
 back. The nonblocking collectives produce a request as well: the sixteen `MPI_I*` collectives, the four
-`MPI_Ineighbor_*` forms without `w` and `MPI_Comm_idup` are carried (scenario `nonblocking_collectives`), while
-`MPI_Ialltoallw` and `MPI_Ineighbor_alltoallw` stay stubs until the datatype arrays have a handle-array path.
+`MPI_Ineighbor_*` forms without `w` and `MPI_Comm_idup` are carried (scenario `nonblocking_collectives`).
+`MPI_Alltoallw` and `MPI_Neighbor_alltoallw` are carried too (scenario `w_collectives`). `MPI_Ialltoallw` and `MPI_Ineighbor_alltoallw` stay stubs: their datatype arrays must outlive the call and need a table of their own, which a follow-up change adds.
 `MPI_Request_free`, `MPI_Cancel`, `MPI_Ibsend`, `MPI_Irsend`, `MPI_Imrecv` and `RSMPI_BSEND_OVERHEAD`
 are carried as well (scenario `request_lifecycle`). `MPI_Request_free` and `MPI_Imrecv` write their in/out handle
 back whatever the return code is, like `MPI_Wait`. The persistent point-to-point requests are carried too

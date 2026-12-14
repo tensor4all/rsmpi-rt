@@ -1217,6 +1217,268 @@ pub unsafe fn MPI_Type_get_contents(
     }
 }
 
+/// `n` of `MPI_Alltoallw` (MPI-4.1 section 6.8): the size of the remote group on an
+/// intercommunicator, else the size of the communicator. The MPICH arm needs it to know how many
+/// handles of `sendtypes` and `recvtypes` to narrow; MPICH's own binding computes the same length
+/// (`maint/local_python/binding_c.py`, `get_comm_size_n`, L1770 at `v4.3.2`). A failing query
+/// returns the library's code.
+unsafe fn alltoallw_len(comm: MPI_Comm) -> Result<usize, c_int> {
+    let mut inter: c_int = 0;
+    let rc = MPI_Comm_test_inter(comm, &mut inter);
+    if rc != 0 {
+        return Err(rc);
+    }
+    let mut n: c_int = 0;
+    let rc = if inter != 0 {
+        MPI_Comm_remote_size(comm, &mut n)
+    } else {
+        MPI_Comm_size(comm, &mut n)
+    };
+    if rc != 0 {
+        return Err(rc);
+    }
+    Ok(array_len(n))
+}
+
+/// `(sendtypes, recvtypes)` lengths of `MPI_Neighbor_alltoallw` (MPI-4.1 section 8.6, p. 410), the
+/// number of out-neighbours and of in-neighbours of the calling process:
+/// - Cartesian: `2 * ndims` for both (a pair of neighbours per dimension, a `MPI_PROC_NULL`
+///   slot where a non-periodic dimension ends);
+/// - graph: `MPI_Graph_neighbors_count(comm, rank)` for both;
+/// - distributed graph: `MPI_Dist_graph_neighbors_count` gives `indegree` and `outdegree`, and
+///   section 8.6 sends to the out-neighbours and receives from the in-neighbours, so `sendtypes`
+///   has **outdegree** elements and `recvtypes` has **indegree**;
+/// - no topology: `(0, 0)`.
+///
+/// MPICH's binding computes the same lengths: `maint/local_python/binding_c.py` L1795-L1797 at
+/// `v4.3.2` calls `MPIR_Topo_canon_nhb_count` (`src/mpi/topo/topoutil.c` L301-L325), which gives
+/// `2 * ndims`, the graph's neighbour count or the distributed graph's degrees. A failing query
+/// returns the library's code.
+unsafe fn neighbor_lens(lib: &Loaded, comm: MPI_Comm) -> Result<(usize, usize), c_int> {
+    let mut status: c_int = 0;
+    let rc = MPI_Topo_test(comm, &mut status);
+    if rc != 0 {
+        return Err(rc);
+    }
+    if status == lib.consts.cart {
+        let mut ndims: c_int = 0;
+        let rc = MPI_Cartdim_get(comm, &mut ndims);
+        if rc != 0 {
+            return Err(rc);
+        }
+        let n = array_len(ndims).saturating_mul(2);
+        Ok((n, n))
+    } else if status == lib.consts.graph {
+        let mut rank: c_int = 0;
+        let rc = MPI_Comm_rank(comm, &mut rank);
+        if rc != 0 {
+            return Err(rc);
+        }
+        let mut count: c_int = 0;
+        let rc = MPI_Graph_neighbors_count(comm, rank, &mut count);
+        if rc != 0 {
+            return Err(rc);
+        }
+        let n = array_len(count);
+        Ok((n, n))
+    } else if status == lib.consts.dist_graph {
+        let (mut indegree, mut outdegree, mut weighted): (c_int, c_int, c_int) = (0, 0, 0);
+        let rc = MPI_Dist_graph_neighbors_count(comm, &mut indegree, &mut outdegree, &mut weighted);
+        if rc != 0 {
+            return Err(rc);
+        }
+        Ok((array_len(outdegree), array_len(indegree)))
+    } else {
+        Ok((0, 0))
+    }
+}
+
+/// `MPI_Alltoallw(sendbuf, sendcounts, sdispls, sendtypes, recvbuf, recvcounts, rdispls,
+/// recvtypes, comm)` (MPI-4.1 section 6.8): `sdispls` and `rdispls` are byte displacements and
+/// every peer has its own datatype.
+///
+/// The MPICH arm asks the library for the number of peers ([`alltoallw_len`]; a failing query
+/// returns its code before anything is narrowed) and narrows that many handles of `recvtypes` and
+/// `sendtypes` into scratch arrays ([`HandlesIn`]), never written back. The scratch lives until
+/// the call returns, which is long enough: the call is blocking, so it has completed by then.
+///
+/// **In place.** When `sendbuf` is `MPI_IN_PLACE` (section 6.8, p. 224), "sendcounts, sdispls and
+/// sendtypes are ignored. The data to be sent is taken from the recvbuf" (with `recvcounts`,
+/// `rdispls` and `recvtypes`). They may then hold anything, so the MPICH arm does not read
+/// `sendtypes` and passes the narrowed `recvtypes` in its place, as Open MPI does in its parameter
+/// check (`ompi/mpi/c/alltoallw.c` at `v4.1.6`, L89-L93). The counts and displacements pass
+/// through (`c_int`), and so does everything in the pointer families.
+pub unsafe fn MPI_Alltoallw(
+    sendbuf: *const c_void,
+    sendcounts: *const c_int,
+    sdispls: *const c_int,
+    sendtypes: *const MPI_Datatype,
+    recvbuf: *mut c_void,
+    recvcounts: *const c_int,
+    rdispls: *const c_int,
+    recvtypes: *const MPI_Datatype,
+    comm: MPI_Comm,
+) -> c_int {
+    let lib = loaded_for("MPI_Alltoallw");
+    match lib.family {
+        Family::Mpich => {
+            type F = unsafe extern "C" fn(
+                *const c_void,
+                *const c_int,
+                *const c_int,
+                *const c_int,
+                *mut c_void,
+                *const c_int,
+                *const c_int,
+                *const c_int,
+                c_int,
+            ) -> c_int;
+            static FN: OnceLock<usize> = OnceLock::new();
+            let f: F = std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Alltoallw")));
+            let n = match alltoallw_len(comm) {
+                Ok(n) => n,
+                Err(rc) => return rc,
+            };
+            let mut recv = HandlesIn::narrow(recvtypes, n);
+            let recv_ptr = recv.as_ptr();
+            let in_place = sendbuf == lib.consts.in_place as *const c_void;
+            let mut send = if in_place {
+                None
+            } else {
+                Some(HandlesIn::narrow(sendtypes, n))
+            };
+            let send_ptr = match send.as_mut() {
+                Some(send) => send.as_ptr(),
+                None => recv_ptr,
+            };
+            f(
+                sendbuf,
+                sendcounts,
+                sdispls,
+                send_ptr,
+                recvbuf,
+                recvcounts,
+                rdispls,
+                recv_ptr,
+                to_int(comm),
+            )
+        }
+        Family::OpenMpi | Family::StandardAbi => {
+            type F = unsafe extern "C" fn(
+                *const c_void,
+                *const c_int,
+                *const c_int,
+                *const *mut c_void,
+                *mut c_void,
+                *const c_int,
+                *const c_int,
+                *const *mut c_void,
+                *mut c_void,
+            ) -> c_int;
+            static FN: OnceLock<usize> = OnceLock::new();
+            let f: F = std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Alltoallw")));
+            // The crate is 64-bit only (`types.rs`): `*const usize` and `*const *mut c_void`
+            // point at the same 8 bytes.
+            f(
+                sendbuf,
+                sendcounts,
+                sdispls,
+                sendtypes as *const *mut c_void,
+                recvbuf,
+                recvcounts,
+                rdispls,
+                recvtypes as *const *mut c_void,
+                to_ptr(comm),
+            )
+        }
+    }
+}
+
+/// `MPI_Neighbor_alltoallw(sendbuf, sendcounts, sdispls, sendtypes, recvbuf, recvcounts, rdispls,
+/// recvtypes, comm)` (MPI-4.1 section 8.6): one datatype per neighbour, `sdispls` and `rdispls`
+/// byte displacements of type `MPI_Aint`.
+///
+/// The MPICH arm asks the library for the two array lengths ([`neighbor_lens`]; a failing query
+/// returns its code before anything is narrowed) and narrows `recvtypes` and `sendtypes` into
+/// scratch arrays ([`HandlesIn`]), never written back and dropped at return, which is correct
+/// because the call is blocking. There is no in-place form. The counts pass through (`c_int`), and
+/// so do the displacements (`MPI_Aint`), and so does everything in the pointer families.
+pub unsafe fn MPI_Neighbor_alltoallw(
+    sendbuf: *const c_void,
+    sendcounts: *const c_int,
+    sdispls: *const MPI_Aint,
+    sendtypes: *const MPI_Datatype,
+    recvbuf: *mut c_void,
+    recvcounts: *const c_int,
+    rdispls: *const MPI_Aint,
+    recvtypes: *const MPI_Datatype,
+    comm: MPI_Comm,
+) -> c_int {
+    let lib = loaded_for("MPI_Neighbor_alltoallw");
+    match lib.family {
+        Family::Mpich => {
+            type F = unsafe extern "C" fn(
+                *const c_void,
+                *const c_int,
+                *const MPI_Aint,
+                *const c_int,
+                *mut c_void,
+                *const c_int,
+                *const MPI_Aint,
+                *const c_int,
+                c_int,
+            ) -> c_int;
+            static FN: OnceLock<usize> = OnceLock::new();
+            let f: F =
+                std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Neighbor_alltoallw")));
+            let (send_len, recv_len) = match neighbor_lens(lib, comm) {
+                Ok(lens) => lens,
+                Err(rc) => return rc,
+            };
+            let mut recv = HandlesIn::narrow(recvtypes, recv_len);
+            let mut send = HandlesIn::narrow(sendtypes, send_len);
+            f(
+                sendbuf,
+                sendcounts,
+                sdispls,
+                send.as_ptr(),
+                recvbuf,
+                recvcounts,
+                rdispls,
+                recv.as_ptr(),
+                to_int(comm),
+            )
+        }
+        Family::OpenMpi | Family::StandardAbi => {
+            type F = unsafe extern "C" fn(
+                *const c_void,
+                *const c_int,
+                *const MPI_Aint,
+                *const *mut c_void,
+                *mut c_void,
+                *const c_int,
+                *const MPI_Aint,
+                *const *mut c_void,
+                *mut c_void,
+            ) -> c_int;
+            static FN: OnceLock<usize> = OnceLock::new();
+            let f: F =
+                std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Neighbor_alltoallw")));
+            f(
+                sendbuf,
+                sendcounts,
+                sdispls,
+                sendtypes as *const *mut c_void,
+                recvbuf,
+                recvcounts,
+                rdispls,
+                recvtypes as *const *mut c_void,
+                to_ptr(comm),
+            )
+        }
+    }
+}
+
 /// `MPI_Testall(count, requests, int *flag, statuses)`: the statuses are read back for all
 /// requests when every request completed (`rc == 0 && *flag != 0`) or the call returned a code of
 /// the class `MPI_ERR_IN_STATUS`. With `*flag == 0` the statuses keep what they had. Otherwise as
@@ -1601,6 +1863,28 @@ mod tests {
             *mut MPI_Aint,
             *mut MPI_Datatype,
         ) -> c_int = MPI_Type_get_contents;
+        let _: unsafe fn(
+            *const c_void,
+            *const c_int,
+            *const c_int,
+            *const MPI_Datatype,
+            *mut c_void,
+            *const c_int,
+            *const c_int,
+            *const MPI_Datatype,
+            MPI_Comm,
+        ) -> c_int = MPI_Alltoallw;
+        let _: unsafe fn(
+            *const c_void,
+            *const c_int,
+            *const MPI_Aint,
+            *const MPI_Datatype,
+            *mut c_void,
+            *const c_int,
+            *const MPI_Aint,
+            *const MPI_Datatype,
+            MPI_Comm,
+        ) -> c_int = MPI_Neighbor_alltoallw;
         let _: unsafe fn(
             *mut c_void,
             c_int,
