@@ -204,8 +204,8 @@ mod tests {
             "REPLACE_fn" => RSMPI_REPLACE_fn(),
             "NO_OP_fn" => RSMPI_NO_OP_fn(),
             // The nonblocking collectives are carried except the `w` forms, whose datatype arrays
-            // need the handle-array path (neighbours of `MPI_Ialltoallv` and
-            // `MPI_Ineighbor_alltoallv`).
+            // must outlive the call and need a table of their own (neighbours of `MPI_Ialltoallv`
+            // and `MPI_Ineighbor_alltoallv`).
             "Ialltoallw" => MPI_Ialltoallw(
                 std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(),
                 std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), 0,
@@ -218,11 +218,9 @@ mod tests {
             ),
             // Neighbours of `MPI_Wait` and `MPI_Test`: the Fortran request conversions stay stubs.
             "Request_c2f" => MPI_Request_c2f(0),
-            // Neighbours of `MPI_Alltoallv`.
-            "Alltoallw" => MPI_Alltoallw(
-                std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(),
-                std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), 0,
-            ),
+            // No case for `MPI_Alltoallv`: its blocking neighbours, `MPI_Alltoallw` and
+            // `MPI_Neighbor_alltoallw`, are carried, and the only stubs next to it are the two
+            // nonblocking `w` forms above.
         };
         for (name, call) in cases {
             let before = stub_hits();

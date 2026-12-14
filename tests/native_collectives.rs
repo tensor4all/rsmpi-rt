@@ -131,6 +131,7 @@ const SCENARIOS: &[(&str, Scenario)] = &[
     ("derived_datatypes", derived_datatypes),
     ("all_reduce_long_double", all_reduce_long_double),
     ("nonblocking_collectives", nonblocking_collectives),
+    ("w_collectives", w_collectives),
 ];
 
 fn main() {
@@ -9059,4 +9060,467 @@ fn cartesian_coords(comm: &SimpleCommunicator) {
         cart.rank(),
         "MPI is usable after the caught panics"
     );
+}
+
+/// A communicator handle freed on drop, for the communicators of `w_collectives` that the safe
+/// layer does not own (`MPI_Cart_create`, `MPI_Graph_create`, `MPI_Dist_graph_create_adjacent`,
+/// `MPI_Intercomm_create`). The drop asserts that `MPI_Comm_free` succeeds and writes
+/// `MPI_COMM_NULL`, except while unwinding.
+struct OwnedComm(ffi::MPI_Comm);
+
+impl OwnedComm {
+    /// Wraps a handle a creation call wrote, after checking that it is not `MPI_COMM_NULL`.
+    fn new(handle: ffi::MPI_Comm, what: &str) -> Self {
+        assert_ne!(
+            handle,
+            ffi::RSMPI_COMM_NULL(),
+            "{what} wrote a communicator"
+        );
+        OwnedComm(handle)
+    }
+
+    fn raw(&self) -> ffi::MPI_Comm {
+        self.0
+    }
+}
+
+impl Drop for OwnedComm {
+    fn drop(&mut self) {
+        let rc = unsafe { ffi::MPI_Comm_free(&mut self.0) };
+        if !std::thread::panicking() {
+            check(rc, "MPI_Comm_free");
+            assert_eq!(self.0, ffi::RSMPI_COMM_NULL(), "Comm_free writes COMM_NULL");
+        }
+    }
+}
+
+/// The per-peer datatypes of `w_collectives`: even peers use two `MPI_INT32_T` (both ways), odd
+/// peers use a vector of two `i32` with stride 2 on the send side (elements 0 and 2 of the
+/// block) and stride 3 on the receive side (elements 0 and 3). The two layouts differ, so a
+/// datatype array read with the wrong index or from the wrong array moves different elements.
+struct WTypes {
+    send_odd: mpi::datatype::UserDatatype,
+    recv_odd: mpi::datatype::UserDatatype,
+}
+
+/// Elements of an `i32` block that the exchange with a peer moves, in order `k = 0, 1`.
+const W_EVEN: [usize; 2] = [0, 1];
+const W_SEND_ODD: [usize; 2] = [0, 2];
+const W_RECV_ODD: [usize; 2] = [0, 3];
+/// `i32` slots of the send and receive block of one peer: the blocks do not overlap.
+const W_SEND_BLOCK: usize = 4;
+const W_RECV_BLOCK: usize = 5;
+/// Bytes before the first block of either buffer, so that the displacements are not 0.
+const W_BASE_BYTES: usize = 4;
+/// What every byte of the receive buffer holds before the call; no value is negative.
+const W_SENTINEL: i32 = -1;
+/// What the unsent slots of the send buffer hold.
+const W_JUNK: i32 = -7;
+
+impl WTypes {
+    fn new() -> Self {
+        let int = <i32 as Equivalence>::equivalent_datatype();
+        WTypes {
+            send_odd: mpi::datatype::UserDatatype::vector(2, 1, 2, &int),
+            recv_odd: mpi::datatype::UserDatatype::vector(2, 1, 3, &int),
+        }
+    }
+
+    /// Whether `peer` takes the vector types. `MPI_PROC_NULL` (negative) takes the plain ones.
+    fn odd(peer: c_int) -> bool {
+        peer >= 0 && peer % 2 == 1
+    }
+
+    /// The datatype handle and count for sending to `peer`.
+    fn send(&self, peer: c_int) -> (usize, c_int) {
+        if Self::odd(peer) {
+            (self.send_odd.as_raw(), 1)
+        } else {
+            (ffi::RSMPI_INT32_T(), 2)
+        }
+    }
+
+    /// The datatype handle and count for receiving from `peer`.
+    fn recv(&self, peer: c_int) -> (usize, c_int) {
+        if Self::odd(peer) {
+            (self.recv_odd.as_raw(), 1)
+        } else {
+            (ffi::RSMPI_INT32_T(), 2)
+        }
+    }
+}
+
+/// The value rank `source` sends to rank `dest` as its `k`-th element. `size` is at most 99.
+fn w_value(source: c_int, dest: c_int, k: usize) -> i32 {
+    (source * 100 + dest) * 100 + k as i32
+}
+
+/// The arrays of one `MPI_Alltoallw`-style call of rank `me`, one slot per entry of `dests` (send)
+/// and of `sources` (receive). A `MPI_PROC_NULL` entry is a slot with a nonzero count and a block
+/// of its own: nothing may be sent from it or received into it.
+struct WCall {
+    sendbuf: Vec<i32>,
+    recvbuf: Vec<i32>,
+    sendcounts: Vec<c_int>,
+    sdispls: Vec<ffi::MPI_Aint>,
+    sendtypes: Vec<usize>,
+    recvcounts: Vec<c_int>,
+    rdispls: Vec<ffi::MPI_Aint>,
+    recvtypes: Vec<usize>,
+    /// The receive buffer the call must leave: the sentinel, with the received elements in place.
+    expected: Vec<i32>,
+}
+
+impl WCall {
+    fn new(types: &WTypes, me: c_int, dests: &[c_int], sources: &[c_int]) -> Self {
+        let mut sendbuf = vec![W_JUNK; W_BASE_BYTES / 4 + W_SEND_BLOCK * dests.len()];
+        let mut sendcounts = Vec::new();
+        let mut sdispls = Vec::new();
+        let mut sendtypes = Vec::new();
+        for (j, &d) in dests.iter().enumerate() {
+            let first = W_BASE_BYTES / 4 + W_SEND_BLOCK * j;
+            let at = if WTypes::odd(d) { W_SEND_ODD } else { W_EVEN };
+            for (k, &e) in at.iter().enumerate() {
+                sendbuf[first + e] = w_value(me, d, k);
+            }
+            let (handle, count) = types.send(d);
+            sendcounts.push(count);
+            sdispls.push((W_BASE_BYTES + 4 * W_SEND_BLOCK * j) as ffi::MPI_Aint);
+            sendtypes.push(handle);
+        }
+        let mut recvcounts = Vec::new();
+        let mut rdispls = Vec::new();
+        let mut recvtypes = Vec::new();
+        let mut expected = vec![W_SENTINEL; W_BASE_BYTES / 4 + W_RECV_BLOCK * sources.len()];
+        for (j, &s) in sources.iter().enumerate() {
+            let first = W_BASE_BYTES / 4 + W_RECV_BLOCK * j;
+            if s >= 0 {
+                let at = if WTypes::odd(s) { W_RECV_ODD } else { W_EVEN };
+                for (k, &e) in at.iter().enumerate() {
+                    expected[first + e] = w_value(s, me, k);
+                }
+            }
+            let (handle, count) = types.recv(s);
+            recvcounts.push(count);
+            rdispls.push((W_BASE_BYTES + 4 * W_RECV_BLOCK * j) as ffi::MPI_Aint);
+            recvtypes.push(handle);
+        }
+        let recvbuf = vec![W_SENTINEL; expected.len()];
+        WCall {
+            sendbuf,
+            recvbuf,
+            sendcounts,
+            sdispls,
+            sendtypes,
+            recvcounts,
+            rdispls,
+            recvtypes,
+            expected,
+        }
+    }
+
+    /// The displacements as the `int` arrays of `MPI_Alltoallw`.
+    fn int_displs(displs: &[ffi::MPI_Aint]) -> Vec<c_int> {
+        displs.iter().map(|&d| d as c_int).collect()
+    }
+
+    /// `MPI_Alltoallw` on `comm`, with the send arguments as they are.
+    fn alltoallw(&mut self, comm: ffi::MPI_Comm) {
+        let (sdispls, rdispls) = (
+            Self::int_displs(&self.sdispls),
+            Self::int_displs(&self.rdispls),
+        );
+        check(
+            unsafe {
+                ffi::MPI_Alltoallw(
+                    self.sendbuf.as_ptr().cast(),
+                    self.sendcounts.as_ptr(),
+                    sdispls.as_ptr(),
+                    self.sendtypes.as_ptr(),
+                    self.recvbuf.as_mut_ptr().cast(),
+                    self.recvcounts.as_ptr(),
+                    rdispls.as_ptr(),
+                    self.recvtypes.as_ptr(),
+                    comm,
+                )
+            },
+            "MPI_Alltoallw",
+        );
+    }
+
+    /// `MPI_Neighbor_alltoallw` on `comm`.
+    fn neighbor_alltoallw(&mut self, comm: ffi::MPI_Comm) {
+        check(
+            unsafe {
+                ffi::MPI_Neighbor_alltoallw(
+                    self.sendbuf.as_ptr().cast(),
+                    self.sendcounts.as_ptr(),
+                    self.sdispls.as_ptr(),
+                    self.sendtypes.as_ptr(),
+                    self.recvbuf.as_mut_ptr().cast(),
+                    self.recvcounts.as_ptr(),
+                    self.rdispls.as_ptr(),
+                    self.recvtypes.as_ptr(),
+                    comm,
+                )
+            },
+            "MPI_Neighbor_alltoallw",
+        );
+    }
+
+    /// Every byte of the receive buffer: the received elements, and the sentinel everywhere else
+    /// (the bytes before the first block, the gaps of a vector, the unused tail of each block and
+    /// every block of a `MPI_PROC_NULL` slot).
+    fn check_received(&self, what: &str) {
+        assert_eq!(self.recvbuf, self.expected, "{what}");
+    }
+}
+
+/// A topology communicator of `w_collectives` with the neighbour lists of the calling rank, in
+/// the order in which `MPI_Neighbor_alltoallw` takes its slots (MPI-4.1 section 8.6: a Cartesian
+/// communicator has the neighbours of dimension 0 first, in the negative then the positive
+/// direction, a graph communicator its edge list, a distributed graph the arrays it was created
+/// with). `MPI_PROC_NULL` marks a missing neighbour.
+struct WTopology {
+    name: &'static str,
+    comm: OwnedComm,
+    /// The ranks the calling rank receives from.
+    sources: Vec<c_int>,
+    /// The ranks the calling rank sends to.
+    dests: Vec<c_int>,
+}
+
+/// A one-dimensional, non-periodic `MPI_Cart_create`: the two neighbours of rank `r` are `r - 1`
+/// and `r + 1`, and `MPI_PROC_NULL` beyond either end.
+fn w_cart(comm: &SimpleCommunicator) -> WTopology {
+    let (size, rank) = (comm.size(), comm.rank());
+    let proc_null = ffi::RSMPI_PROC_NULL();
+    let mut cart = ffi::RSMPI_COMM_NULL();
+    check(
+        unsafe { ffi::MPI_Cart_create(comm.as_raw(), 1, &size, &0, 0, &mut cart) },
+        "MPI_Cart_create",
+    );
+    let cart = OwnedComm::new(cart, "MPI_Cart_create");
+    let mut own: c_int = -1;
+    check(
+        unsafe { ffi::MPI_Comm_rank(cart.raw(), &mut own) },
+        "MPI_Comm_rank",
+    );
+    assert_eq!(own, rank, "reorder = 0 keeps the rank");
+    let neighbors = vec![
+        if rank > 0 { rank - 1 } else { proc_null },
+        if rank + 1 < size { rank + 1 } else { proc_null },
+    ];
+    WTopology {
+        name: "Cartesian",
+        comm: cart,
+        sources: neighbors.clone(),
+        dests: neighbors,
+    }
+}
+
+/// A path graph from `MPI_Graph_create`: node `r` is joined to `r - 1` and `r + 1` where they
+/// exist, listed in that order.
+fn w_graph(comm: &SimpleCommunicator) -> WTopology {
+    let (size, rank) = (comm.size(), comm.rank());
+    let (mut index, mut edges) = (Vec::new(), Vec::new());
+    for node in 0..size {
+        if node > 0 {
+            edges.push(node - 1);
+        }
+        if node + 1 < size {
+            edges.push(node + 1);
+        }
+        index.push(edges.len() as c_int);
+    }
+    let mut graph = ffi::RSMPI_COMM_NULL();
+    check(
+        unsafe {
+            ffi::MPI_Graph_create(
+                comm.as_raw(),
+                size,
+                index.as_ptr(),
+                edges.as_ptr(),
+                0,
+                &mut graph,
+            )
+        },
+        "MPI_Graph_create",
+    );
+    let graph = OwnedComm::new(graph, "MPI_Graph_create");
+    let neighbors: Vec<c_int> = [rank - 1, rank + 1]
+        .into_iter()
+        .filter(|r| (0..size).contains(r))
+        .collect();
+    WTopology {
+        name: "graph",
+        comm: graph,
+        sources: neighbors.clone(),
+        dests: neighbors,
+    }
+}
+
+/// A star from `MPI_Dist_graph_create_adjacent` with `MPI_UNWEIGHTED`: rank 0 sends to every
+/// other rank and receives from none, and every other rank receives from rank 0 and sends to
+/// none. In- and out-degree differ on every rank.
+fn w_star(comm: &SimpleCommunicator) -> WTopology {
+    let (size, rank) = (comm.size(), comm.rank());
+    let (sources, dests): (Vec<c_int>, Vec<c_int>) = if rank == 0 {
+        (Vec::new(), (1..size).collect())
+    } else {
+        (vec![0], Vec::new())
+    };
+    let mut star = ffi::RSMPI_COMM_NULL();
+    check(
+        unsafe {
+            ffi::MPI_Dist_graph_create_adjacent(
+                comm.as_raw(),
+                sources.len() as c_int,
+                sources.as_ptr(),
+                ffi::RSMPI_UNWEIGHTED(),
+                dests.len() as c_int,
+                dests.as_ptr(),
+                ffi::RSMPI_UNWEIGHTED(),
+                ffi::RSMPI_INFO_NULL(),
+                0,
+                &mut star,
+            )
+        },
+        "MPI_Dist_graph_create_adjacent",
+    );
+    WTopology {
+        name: "distributed graph star",
+        comm: OwnedComm::new(star, "MPI_Dist_graph_create_adjacent"),
+        sources,
+        dests,
+    }
+}
+
+/// `MPI_Alltoallw` and `MPI_Neighbor_alltoallw` (blocking), with a datatype of its own per peer
+/// ([`WTypes`]): on the scenario's communicator, under `MPI_IN_PLACE`, on an
+/// inter-communicator of `{0}` and `{1..size-1}`, and on a Cartesian, a graph and a distributed
+/// graph communicator. Every receive buffer is compared as a whole against the sentinel with the
+/// received elements put in, so a byte written outside the received blocks fails the comparison.
+/// MPI-4.1 section 6.8 defines the first two forms, section 8.6 the neighbour form.
+fn w_collectives(comm: &SimpleCommunicator) {
+    use mpi::topology::Color;
+
+    // The tag of the leaders' message of the inter-communicator through the peer communicator:
+    // no other step of any scenario sends with it.
+    const LEADER_TAG: c_int = 7_061;
+    let size = comm.size();
+    let rank = comm.rank();
+    if size < 2 {
+        // Rank 0 alone has no peer to give a different datatype to, and no unequal groups.
+        if rank == 0 {
+            println!("rank 0: w_collectives: NOT EXERCISED: needs at least 2 ranks");
+        }
+        return;
+    }
+    assert!(size <= 99, "the values encode ranks below 100");
+    let types = WTypes::new();
+    let everyone: Vec<c_int> = (0..size).collect();
+
+    // MPI_Alltoallw: every rank sends to every rank, including itself.
+    let mut call = WCall::new(&types, rank, &everyone, &everyone);
+    call.alltoallw(comm.as_raw());
+    call.check_received("MPI_Alltoallw");
+
+    // MPI_IN_PLACE (6.8, p. 224): "sendcounts, sdispls and sendtypes are ignored. The data to be
+    // sent is taken from the recvbuf and replaced by the received data." `sendtypes` holds a
+    // value that is no handle in any family and the counts and displacements -1, so a call that read them
+    // would fail or panic. The receive buffer starts with what rank `rank` sends to each peer,
+    // laid out as the receive side lays out what arrives.
+    let mut call = WCall::new(&types, rank, &everyone, &everyone);
+    for (j, &d) in everyone.iter().enumerate() {
+        let first = W_BASE_BYTES / 4 + W_RECV_BLOCK * j;
+        let at = if WTypes::odd(d) { W_RECV_ODD } else { W_EVEN };
+        for (k, &e) in at.iter().enumerate() {
+            call.recvbuf[first + e] = w_value(rank, d, k);
+        }
+    }
+    let ignored_types = vec![usize::MAX; everyone.len()];
+    let ignored = vec![-1 as c_int; everyone.len()];
+    let rdispls = WCall::int_displs(&call.rdispls);
+    check(
+        unsafe {
+            ffi::MPI_Alltoallw(
+                ffi::RSMPI_IN_PLACE(),
+                ignored.as_ptr(),
+                ignored.as_ptr(),
+                ignored_types.as_ptr(),
+                call.recvbuf.as_mut_ptr().cast(),
+                call.recvcounts.as_ptr(),
+                rdispls.as_ptr(),
+                call.recvtypes.as_ptr(),
+                comm.as_raw(),
+            )
+        },
+        "MPI_Alltoallw in place",
+    );
+    call.check_received("MPI_Alltoallw in place");
+
+    // An inter-communicator of {0} and {1..size-1}: the peers of rank 0 are the other ranks, and
+    // the peer of every other rank is rank 0. The arrays have the size of the remote group
+    // (6.8), which differs from the local one from 3 ranks on, so of the CI runs only the one
+    // with 4 ranks tells them apart: a length query that used the local size would narrow too
+    // few handles on rank 0 and read past the caller's arrays on the others.
+    let side = Color::with_value(if rank == 0 { 0 } else { 1 });
+    let local = comm
+        .split_by_color(side)
+        .expect("MPI_Comm_split with a defined colour");
+    let remote_leader = if rank == 0 { 1 } else { 0 };
+    let mut inter = ffi::RSMPI_COMM_NULL();
+    check(
+        unsafe {
+            ffi::MPI_Intercomm_create(
+                local.as_raw(),
+                0,
+                comm.as_raw(),
+                remote_leader,
+                LEADER_TAG,
+                &mut inter,
+            )
+        },
+        "MPI_Intercomm_create",
+    );
+    let inter = OwnedComm::new(inter, "MPI_Intercomm_create");
+    let (mut local_size, mut remote_size): (c_int, c_int) = (-1, -1);
+    check(
+        unsafe { ffi::MPI_Comm_size(inter.raw(), &mut local_size) },
+        "MPI_Comm_size",
+    );
+    check(
+        unsafe { ffi::MPI_Comm_remote_size(inter.raw(), &mut remote_size) },
+        "MPI_Comm_remote_size",
+    );
+    let (want_local, want_remote) = if rank == 0 {
+        (1, size - 1)
+    } else {
+        (size - 1, 1)
+    };
+    assert_eq!(
+        (local_size, remote_size),
+        (want_local, want_remote),
+        "sizes of the two groups"
+    );
+    let peers: Vec<c_int> = if rank == 0 {
+        (1..size).collect()
+    } else {
+        vec![0]
+    };
+    let mut call = WCall::new(&types, rank, &peers, &peers);
+    call.alltoallw(inter.raw());
+    call.check_received("MPI_Alltoallw on an inter-communicator");
+    drop(inter);
+    drop(local);
+
+    // MPI_Neighbor_alltoallw on the three topologies. A `MPI_PROC_NULL` slot (Cartesian only)
+    // keeps the sentinel in its receive block: section 8.6 (p. 410) says that "the buffer is
+    // still part of the sequence of neighbors but it is neither communicated nor updated".
+    for topology in [w_cart(comm), w_graph(comm), w_star(comm)] {
+        let mut call = WCall::new(&types, rank, &topology.dests, &topology.sources);
+        call.neighbor_alltoallw(topology.comm.raw());
+        call.check_received(&format!("MPI_Neighbor_alltoallw on a {}", topology.name));
+    }
 }

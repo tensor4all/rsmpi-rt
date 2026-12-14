@@ -115,7 +115,7 @@ mod tests {
     /// the lists. Nothing here says a library answers right (the scenario tests do, on the legs).
     #[test]
     fn availability_without_a_library() {
-        for stub in ["MPI_Alltoallw", "MPIX_Query_cuda_support"] {
+        for stub in ["MPI_Comm_spawn_multiple", "MPIX_Query_cuda_support"] {
             assert_eq!(
                 availability(stub).ok(),
                 Some(Availability::Unsupported(UnsupportedReason::Stub)),
