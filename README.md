@@ -157,6 +157,10 @@ increments `mpi_native_sys::stub_hits()`. `ci/run-native-scenarios.sh` runs the 
 symbol, and runs `tests/native_abort.rs` (the `MPI_Abort` refusal under a host, the real abort
 standalone) and `tests/native_not_exported.rs` (a carried name the library lacks raises
 `NotExported`, on a copy of the library with two names hidden by `ci/hide-symbol.py`).
+`ci/run-examples-native.sh` runs every example under the native backend at 2 and 3 processes and
+compares the result with an expected list of the examples that cannot pass yet (each with the one
+stub it reaches); it fails when an example outside the list fails, when a listed one passes or
+reaches another stub, and when the number of examples changes.
 
 #### Supported libraries
 

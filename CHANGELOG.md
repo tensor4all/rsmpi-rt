@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+CI runs the existing examples under `mpi-native-sys-backend`: `ci/run-examples-native.sh` (a step of `native.yml` on every leg) runs
+each example at 2 and 3 processes and compares the outcome with an expected list of the examples that still reach a stub, each with
+the one stub it reaches. It fails on an unexpected failure or timeout, on a listed example that passes (the list shrinks on purpose),
+on another stub than listed, and on a changed example count. The oversubscribe settings and the `spawn_multiple` skip of
+`ci/run-examples.sh` moved into `ci/examples-common.sh`, which both scripts source; their behaviour is unchanged.
+
 `MPI_Ialltoallw` and `MPI_Ineighbor_alltoallw` work under `mpi-native-sys-backend` through `ffi`. The MPICH arm narrows the datatype
 arrays into heap arrays before the call and, once the post succeeded, keeps them in a table keyed by the request until a completion
 call reports it complete (`MPI_Wait`, `MPI_Test` and the six array forms; the entry of an element whose handle was not
