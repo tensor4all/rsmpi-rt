@@ -20,12 +20,13 @@ use std::{
 
 use crate::{
     detect::Family,
+    held::{release_completed, HeldTypes, HELD},
     loader::{loaded_for, Loaded},
     types::*,
 };
 
 #[inline]
-fn to_int(h: usize) -> c_int {
+pub(crate) fn to_int(h: usize) -> c_int {
     // An MPICH-ABI handle is 32 bits. A non-zero upper half is an internal error, never
     // a silent truncation.
     if h > u32::MAX as usize {
@@ -533,7 +534,16 @@ pub unsafe fn MPI_Wait(request: *mut MPI_Request, status: *mut MPI_Status) -> c_
             static FN: OnceLock<usize> = OnceLock::new();
             let f: F = std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Wait")));
             let mut slot: c_int = to_int(*request);
+            let before = slot;
             let rc = f(&mut slot, status_arg(lib, status));
+            // A completed non-persistent request is nulled by the library: release the datatype
+            // arrays held for it (`held.rs`), whatever `rc` is.
+            if !HELD.is_empty() {
+                let null = to_int(lib.consts.request_null);
+                if before != null && slot == null {
+                    HELD.release(before);
+                }
+            }
             *request = from_int(slot);
             rc
         }
@@ -568,7 +578,15 @@ pub unsafe fn MPI_Test(
             static FN: OnceLock<usize> = OnceLock::new();
             let f: F = std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Test")));
             let mut slot: c_int = to_int(*request);
+            let before = slot;
             let rc = f(&mut slot, flag, status_arg(lib, status));
+            // The rule ignores `flag`: no completion means no change of handle and no release.
+            if !HELD.is_empty() {
+                let null = to_int(lib.consts.request_null);
+                if before != null && slot == null {
+                    HELD.release(before);
+                }
+            }
             *request = from_int(slot);
             rc
         }
@@ -597,6 +615,15 @@ pub unsafe fn MPI_Test(
 /// takes a request in and out means one thing to remember. What a library leaves in the request
 /// after a failed free is not defined by the standard, so no test asserts it: the `rc != 0` branch
 /// is reasoned, not shown.
+///
+/// **Refused on a pending `MPI_Ialltoallw` or `MPI_Ineighbor_alltoallw` request (MPICH ABI only).**
+/// MPI-4.1 section 6.12 (p. 251) makes the call erroneous: "It is erroneous to call
+/// MPI_REQUEST_FREE or MPI_CANCEL for a request associated with a nonblocking collective
+/// operation." After a free the operation may still run and read the datatype arrays the backend
+/// narrowed for it, so the arrays are not freed here (the operation is still running) and not
+/// leaked silently either: the call panics with `UnsupportedReason::PendingCollective` before the
+/// library is called, the request is unchanged and must still be completed. Only the MPICH arm
+/// refuses, because only it holds arrays; see `held.rs`.
 pub unsafe fn MPI_Request_free(request: *mut MPI_Request) -> c_int {
     let lib = loaded_for("MPI_Request_free");
     match lib.family {
@@ -604,6 +631,11 @@ pub unsafe fn MPI_Request_free(request: *mut MPI_Request) -> c_int {
             type F = unsafe extern "C" fn(*mut c_int) -> c_int;
             static FN: OnceLock<usize> = OnceLock::new();
             let f: F = std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Request_free")));
+            // A pending `MPI_Ialltoallw`/`MPI_Ineighbor_alltoallw` request whose datatype arrays
+            // the backend holds is refused before the library sees the call (see `held.rs`).
+            if !HELD.is_empty() && HELD.holds(to_int(*request)) {
+                crate::refuse_pending_collective("MPI_Request_free");
+            }
             let mut slot: c_int = to_int(*request);
             let rc = f(&mut slot);
             *request = from_int(slot);
@@ -685,6 +717,10 @@ pub unsafe fn MPI_Imrecv(
 /// [`MPI_Test`], but the request is taken by value and is neither freed nor changed, so it stays
 /// active and a later `MPI_Wait` or `MPI_Test` completes it. The status is read back only when
 /// `rc == 0 && *flag != 0`.
+///
+/// It releases no datatype arrays held for a pending `MPI_Ialltoallw` or `MPI_Ineighbor_alltoallw`
+/// request: MPI-4.1 section 3.7.6 (p. 91) says it "does not deallocate or inactivate the request",
+/// so the request still exists and the later completion call releases them.
 pub unsafe fn MPI_Request_get_status(
     request: MPI_Request,
     flag: *mut c_int,
@@ -908,8 +944,18 @@ impl RequestSlots {
         self.buf.as_mut_ptr()
     }
 
-    unsafe fn end(mut self) {
+    unsafe fn end(mut self, lib: &Loaded) {
         let p = self.buf.as_mut_ptr();
+        // The caller's array still holds the handles from before the call: release the datatype
+        // arrays of every element the library completed (`held.rs`).
+        if !HELD.is_empty() {
+            release_completed(
+                self.caller.cast_const().cast::<usize>(),
+                p.cast_const(),
+                self.n,
+                to_int(lib.consts.request_null),
+            );
+        }
         for i in 0..self.n {
             *self.caller.add(i) = from_int(*p.add(i));
         }
@@ -1012,7 +1058,7 @@ pub unsafe fn MPI_Waitall(
             let f: F = std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Waitall")));
             let mut reqs = RequestSlots::begin(array_of_requests, n);
             let rc = f(count, reqs.as_mut_ptr(), st.arg(lib));
-            reqs.end();
+            reqs.end(lib);
             rc
         }
         Family::OpenMpi | Family::StandardAbi => {
@@ -1050,7 +1096,7 @@ pub unsafe fn MPI_Startall(count: c_int, array_of_requests: *mut MPI_Request) ->
             let f: F = std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Startall")));
             let mut reqs = RequestSlots::begin(array_of_requests, n);
             let rc = f(count, reqs.as_mut_ptr());
-            reqs.end();
+            reqs.end(lib);
             rc
         }
         Family::OpenMpi | Family::StandardAbi => {
@@ -1479,6 +1525,208 @@ pub unsafe fn MPI_Neighbor_alltoallw(
     }
 }
 
+/// `MPI_Ialltoallw(sendbuf, sendcounts, sdispls, sendtypes, recvbuf, recvcounts, rdispls,
+/// recvtypes, comm, MPI_Request *request)` (MPI-4.1 section 6.12): the nonblocking
+/// form of [`MPI_Alltoallw`].
+///
+/// **The MPICH arm keeps the narrowed datatype arrays until the request completes.** MPI-4.1
+/// section 6.12 (p. 251) lets the library read the arguments of a nonblocking collective until it
+/// completes, so the arrays [`HeldTypes`] allocates on the heap before the call go into a table
+/// keyed by the request ([`HELD`]) and are released by the completion call that reports the request
+/// complete (`MPI_Wait`, `MPI_Test` and the six array forms), as `held.rs` describes. The order
+/// is: lengths ([`alltoallw_len`]; a failing query returns its code before anything is allocated),
+/// narrow, post, and **on success** hold and then write the request to the caller. On failure the
+/// arrays drop and the caller's request is not written, because no request exists.
+///
+/// **In place.** With `sendbuf == MPI_IN_PLACE` the MPICH arm does not read `sendtypes` and the
+/// receive array serves both (as in [`MPI_Alltoallw`]). The pointer families pass everything
+/// through and never touch the table.
+pub unsafe fn MPI_Ialltoallw(
+    sendbuf: *const c_void,
+    sendcounts: *const c_int,
+    sdispls: *const c_int,
+    sendtypes: *const MPI_Datatype,
+    recvbuf: *mut c_void,
+    recvcounts: *const c_int,
+    rdispls: *const c_int,
+    recvtypes: *const MPI_Datatype,
+    comm: MPI_Comm,
+    request: *mut MPI_Request,
+) -> c_int {
+    let lib = loaded_for("MPI_Ialltoallw");
+    match lib.family {
+        Family::Mpich => {
+            type F = unsafe extern "C" fn(
+                *const c_void,
+                *const c_int,
+                *const c_int,
+                *const c_int,
+                *mut c_void,
+                *const c_int,
+                *const c_int,
+                *const c_int,
+                c_int,
+                *mut c_int,
+            ) -> c_int;
+            static FN: OnceLock<usize> = OnceLock::new();
+            let f: F = std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Ialltoallw")));
+            let n = match alltoallw_len(comm) {
+                Ok(n) => n,
+                Err(rc) => return rc,
+            };
+            let in_place = sendbuf == lib.consts.in_place as *const c_void;
+            let types = HeldTypes::narrow(sendtypes, n, recvtypes, n, in_place);
+            let mut slot: c_int = 0;
+            let rc = f(
+                sendbuf,
+                sendcounts,
+                sdispls,
+                types.send_ptr(),
+                recvbuf,
+                recvcounts,
+                rdispls,
+                types.recv_ptr(),
+                to_int(comm),
+                &mut slot,
+            );
+            if rc == 0 {
+                // Hold before the write-back: nobody can complete a request whose handle they
+                // have not seen, so the entry exists before any completion call can look for it.
+                HELD.hold(slot, types);
+                *request = from_int(slot);
+            }
+            rc
+        }
+        Family::OpenMpi | Family::StandardAbi => {
+            type F = unsafe extern "C" fn(
+                *const c_void,
+                *const c_int,
+                *const c_int,
+                *const *mut c_void,
+                *mut c_void,
+                *const c_int,
+                *const c_int,
+                *const *mut c_void,
+                *mut c_void,
+                *mut *mut c_void,
+            ) -> c_int;
+            static FN: OnceLock<usize> = OnceLock::new();
+            let f: F = std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Ialltoallw")));
+            // The crate is 64-bit only (`types.rs`): `*const usize` and `*const *mut c_void`
+            // point at the same 8 bytes.
+            f(
+                sendbuf,
+                sendcounts,
+                sdispls,
+                sendtypes as *const *mut c_void,
+                recvbuf,
+                recvcounts,
+                rdispls,
+                recvtypes as *const *mut c_void,
+                to_ptr(comm),
+                request as *mut *mut c_void,
+            )
+        }
+    }
+}
+
+/// `MPI_Ineighbor_alltoallw(sendbuf, sendcounts, sdispls, sendtypes, recvbuf, recvcounts, rdispls,
+/// recvtypes, comm, MPI_Request *request)` (MPI-4.1 section 8.7.2): the nonblocking form of
+/// [`MPI_Neighbor_alltoallw`], with `sdispls` and `rdispls` byte displacements of type
+/// `MPI_Aint`.
+///
+/// The MPICH arm holds its narrowed datatype arrays until the request completes, in the order of
+/// [`MPI_Ialltoallw`]: lengths ([`neighbor_lens`]; a failing query returns its code), narrow, post,
+/// and on success hold, then write the request. There is no in-place form. The pointer families
+/// pass everything through and never touch the table.
+pub unsafe fn MPI_Ineighbor_alltoallw(
+    sendbuf: *const c_void,
+    sendcounts: *const c_int,
+    sdispls: *const MPI_Aint,
+    sendtypes: *const MPI_Datatype,
+    recvbuf: *mut c_void,
+    recvcounts: *const c_int,
+    rdispls: *const MPI_Aint,
+    recvtypes: *const MPI_Datatype,
+    comm: MPI_Comm,
+    request: *mut MPI_Request,
+) -> c_int {
+    let lib = loaded_for("MPI_Ineighbor_alltoallw");
+    match lib.family {
+        Family::Mpich => {
+            type F = unsafe extern "C" fn(
+                *const c_void,
+                *const c_int,
+                *const MPI_Aint,
+                *const c_int,
+                *mut c_void,
+                *const c_int,
+                *const MPI_Aint,
+                *const c_int,
+                c_int,
+                *mut c_int,
+            ) -> c_int;
+            static FN: OnceLock<usize> = OnceLock::new();
+            let f: F =
+                std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Ineighbor_alltoallw")));
+            let (send_len, recv_len) = match neighbor_lens(lib, comm) {
+                Ok(lens) => lens,
+                Err(rc) => return rc,
+            };
+            let types = HeldTypes::narrow(sendtypes, send_len, recvtypes, recv_len, false);
+            let mut slot: c_int = 0;
+            let rc = f(
+                sendbuf,
+                sendcounts,
+                sdispls,
+                types.send_ptr(),
+                recvbuf,
+                recvcounts,
+                rdispls,
+                types.recv_ptr(),
+                to_int(comm),
+                &mut slot,
+            );
+            if rc == 0 {
+                // Hold before the write-back: nobody can complete a request whose handle they
+                // have not seen, so the entry exists before any completion call can look for it.
+                HELD.hold(slot, types);
+                *request = from_int(slot);
+            }
+            rc
+        }
+        Family::OpenMpi | Family::StandardAbi => {
+            type F = unsafe extern "C" fn(
+                *const c_void,
+                *const c_int,
+                *const MPI_Aint,
+                *const *mut c_void,
+                *mut c_void,
+                *const c_int,
+                *const MPI_Aint,
+                *const *mut c_void,
+                *mut c_void,
+                *mut *mut c_void,
+            ) -> c_int;
+            static FN: OnceLock<usize> = OnceLock::new();
+            let f: F =
+                std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Ineighbor_alltoallw")));
+            f(
+                sendbuf,
+                sendcounts,
+                sdispls,
+                sendtypes as *const *mut c_void,
+                recvbuf,
+                recvcounts,
+                rdispls,
+                recvtypes as *const *mut c_void,
+                to_ptr(comm),
+                request as *mut *mut c_void,
+            )
+        }
+    }
+}
+
 /// `MPI_Testall(count, requests, int *flag, statuses)`: the statuses are read back for all
 /// requests when every request completed (`rc == 0 && *flag != 0`) or the call returned a code of
 /// the class `MPI_ERR_IN_STATUS`. With `*flag == 0` the statuses keep what they had. Otherwise as
@@ -1502,7 +1750,7 @@ pub unsafe fn MPI_Testall(
             let f: F = std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Testall")));
             let mut reqs = RequestSlots::begin(array_of_requests, n);
             let rc = f(count, reqs.as_mut_ptr(), flag, st.arg(lib));
-            reqs.end();
+            reqs.end(lib);
             rc
         }
         Family::OpenMpi | Family::StandardAbi => {
@@ -1562,7 +1810,7 @@ pub unsafe fn MPI_Waitsome(
                 array_of_indices,
                 st.arg(lib),
             );
-            reqs.end();
+            reqs.end(lib);
             rc
         }
         Family::OpenMpi | Family::StandardAbi => {
@@ -1627,7 +1875,7 @@ pub unsafe fn MPI_Testsome(
                 array_of_indices,
                 st.arg(lib),
             );
-            reqs.end();
+            reqs.end(lib);
             rc
         }
         Family::OpenMpi | Family::StandardAbi => {
@@ -1688,7 +1936,7 @@ pub unsafe fn MPI_Waitany(
             let f: F = std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Waitany")));
             let mut reqs = RequestSlots::begin(array_of_requests, n);
             let rc = f(count, reqs.as_mut_ptr(), index, status_arg(lib, status));
-            reqs.end();
+            reqs.end(lib);
             rc
         }
         Family::OpenMpi | Family::StandardAbi => {
@@ -1738,7 +1986,7 @@ pub unsafe fn MPI_Testany(
                 flag,
                 status_arg(lib, status),
             );
-            reqs.end();
+            reqs.end(lib);
             rc
         }
         Family::OpenMpi | Family::StandardAbi => {
@@ -1885,6 +2133,30 @@ mod tests {
             *const MPI_Datatype,
             MPI_Comm,
         ) -> c_int = MPI_Neighbor_alltoallw;
+        let _: unsafe fn(
+            *const c_void,
+            *const c_int,
+            *const c_int,
+            *const MPI_Datatype,
+            *mut c_void,
+            *const c_int,
+            *const c_int,
+            *const MPI_Datatype,
+            MPI_Comm,
+            *mut MPI_Request,
+        ) -> c_int = MPI_Ialltoallw;
+        let _: unsafe fn(
+            *const c_void,
+            *const c_int,
+            *const MPI_Aint,
+            *const MPI_Datatype,
+            *mut c_void,
+            *const c_int,
+            *const MPI_Aint,
+            *const MPI_Datatype,
+            MPI_Comm,
+            *mut MPI_Request,
+        ) -> c_int = MPI_Ineighbor_alltoallw;
         let _: unsafe fn(
             *mut c_void,
             c_int,

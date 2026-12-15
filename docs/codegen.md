@@ -139,8 +139,11 @@ The nonblocking collectives and `MPI_Comm_idup` (scenario `nonblocking_collectiv
 `MPI_Comm_idup` has `newcomm` and `request`. MPICH publishes `newcomm` before the call returns (its generated binding
 writes both handles after the implementation returned), so the MPICH arm's slot copy at return is correct; the pointer
 families pass the caller's pointer through. The communicator may be used only after the request completed (MPI-4.1
-section 7.4.2). `MPI_Ialltoallw` and `MPI_Ineighbor_alltoallw`
-stay stubs until a follow-up change: the MPICH arm narrows their datatype arrays, and the nonblocking calls need those copies until completion.
+section 7.4.2). `MPI_Ialltoallw` and `MPI_Ineighbor_alltoallw` are hand-written like the blocking `w` forms (below), but the
+nonblocking calls need the narrowed datatype arrays until completion (MPI-4.1 section 6.12): the MPICH arm keeps them on the
+heap in a table keyed by the request (`mpi-native-sys/src/held.rs`), released by `MPI_Wait`, `MPI_Test` and the six array
+forms when they report the request complete, and refuses `MPI_Request_free` on such a request. `held_datatype_arrays()`
+counts the entries; the other families hold nothing.
 The blocking `MPI_Alltoallw` and `MPI_Neighbor_alltoallw` are hand-written (`functions.rs`): the MPICH arm asks the library
 for the array lengths (the size of the remote group on an inter-communicator, `2 * ndims` on a Cartesian communicator, the
 degrees of a graph or distributed graph), narrows the two datatype arrays into scratch that is dropped at return (the call has

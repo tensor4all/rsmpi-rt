@@ -43,16 +43,22 @@ jobs:
       # 47640796975 passed, with and without the setting), so the setting is not proven to fix
       # it.
       #
+      # `valgrind: "1"` on the two MPICH legs runs the valgrind stage of ci/run-native-scenarios.sh
+      # (`w_collectives` under memcheck). Only those legs: only the MPICH arm of the backend
+      # allocates the datatype arrays that the stage watches; the Open MPI arms pass the caller's
+      # arrays through.
+      #
       # The family each leg must load is RSMPI_NATIVE_EXPECT_FAMILY, and
       # ci/run-native-scenarios.sh fails unless the run reports it, with the right rank count.
       matrix:
         include:
-          - {image: ubuntu-26.04, mpi_package: libmpich-dev, family: mpich-abi, version_prefix: "4.3."}
+          - {image: ubuntu-26.04, mpi_package: libmpich-dev, family: mpich-abi, version_prefix: "4.3.", valgrind: "1"}
           - {image: ubuntu-26.04, mpi_package: libopenmpi-dev, family: openmpi-abi, version_prefix: "5.0."}
           - image: ubuntu-24.04
             mpi_package: libmpich-dev
             family: mpich-abi
             version_prefix: "4.2."
+            valgrind: "1"
             launcher_package: openmpi-bin
             mpiexec: ci/mpiexec-via-openmpi.sh
             ucx_tls: self,sm,tcp
@@ -63,7 +69,7 @@ jobs:
       - name: Install MPI
         run: |
           sudo apt-get update
-          sudo apt-get install -y ${{ matrix.mpi_package }} ${{ matrix.launcher_package }}
+          sudo apt-get install -y ${{ matrix.mpi_package }} ${{ matrix.launcher_package }} ${{ matrix.valgrind == '1' && 'valgrind' || '' }}
           . /etc/os-release
           echo "image: ${PRETTY_NAME}"
           dpkg-query -W -f='${Package} ${Version}\n' ${{ matrix.mpi_package }} 'libmpich12' 'libopenmpi3*' 'openmpi-bin' 2>/dev/null || true
@@ -91,6 +97,8 @@ jobs:
           MPIEXEC: ${{ matrix.mpiexec }}
           # Only the ubuntu-24.04 MPICH leg sets it (see the comment above the matrix).
           UCX_TLS_OF_THE_LEG: ${{ matrix.ucx_tls }}
+          # "1" on the MPICH legs: run the valgrind stage. Empty elsewhere.
+          RSMPI_NATIVE_VALGRIND: ${{ matrix.valgrind }}
         run: |
           if [ -n "${UCX_TLS_OF_THE_LEG}" ]; then export UCX_TLS="${UCX_TLS_OF_THE_LEG}"; fi
           ci/run-native-scenarios.sh

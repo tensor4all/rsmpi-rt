@@ -56,7 +56,10 @@ use std::{
     panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
     ptr,
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Condvar, Mutex,
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -73,6 +76,11 @@ use mpi::{
 };
 
 type Scenario = fn(&SimpleCommunicator);
+
+/// How many `UnsupportedMpiCall` panics the scenarios raised **on purpose** and matched exactly
+/// (name and reason), each counted by `stub_hits`. A scenario increments it only after it has
+/// checked the payload, and `main` requires `stub_hits == EXPECTED_REFUSALS`.
+static EXPECTED_REFUSALS: AtomicUsize = AtomicUsize::new(0);
 
 /// The one line a standalone run without any MPI library prints to report a skip.
 /// `ci/check-native-symbols.sh` accepts a skip only on an exact match of this line.
@@ -286,16 +294,25 @@ fn main() {
     comm.barrier();
 
     let stub_hits = ffi::stub_hits();
+    let held = ffi::held_datatype_arrays();
+    if held != 0 {
+        watchdog.disarm();
+        eprintln!("rank {rank}: held datatype arrays {held} at finalize");
+        std::process::exit(1);
+    }
     unsafe {
         check(ffi::MPI_Comm_free(&mut raw), "MPI_Comm_free");
         check(ffi::MPI_Finalize(), "MPI_Finalize");
     }
-    if stub_hits != 0 {
+    // The only stub hits allowed are the verified refusals of `w_collectives`
+    // (`EXPECTED_REFUSALS`): any other hit, a second refusal or a refusal of another name fails.
+    let expected_refusals = EXPECTED_REFUSALS.load(Ordering::SeqCst);
+    if stub_hits != expected_refusals {
         watchdog.disarm();
-        eprintln!("rank {rank}: stub hits {stub_hits}");
+        eprintln!("rank {rank}: stub hits {stub_hits}, expected refusals {expected_refusals}");
         std::process::exit(1);
     }
-    println!("rank {rank}: all scenarios passed, zero stub hits");
+    println!("rank {rank}: all scenarios passed, no unexpected stub hits");
 }
 
 struct Watchdog {
@@ -2401,17 +2418,7 @@ fn status_arrays(comm: &SimpleCommunicator) {
     // hangs the same way on that lane, so the wrapper is not the cause. `MPI_Testall` uses no
     // wait object and never hung. So the `MPI_ERR_IN_STATUS` path of `MPI_Waitall` is not run
     // by any scenario.
-    {
-        // MPICH reports `MPI_ERR_IN_STATUS` of a request array through the handler of
-        // `MPI_COMM_WORLD`, Open MPI through the one of the request's communicator: both are
-        // switched, and put back on drop, also while a failed assertion unwinds.
-        let _errors_return = ErrorsReturn::set();
-        let dup = comm.duplicate();
-        let dup_raw = dup.as_raw();
-        check(
-            unsafe { ffi::MPI_Comm_set_errhandler(dup_raw, ffi::RSMPI_ERRORS_RETURN()) },
-            "MPI_Comm_set_errhandler",
-        );
+    with_errors_return_dup(comm, |dup_raw| {
         let ok_tag = tag(8, prev, 0);
         let bad_tag = tag(8, prev, 1);
         let mut fits = vec![0i32; 2];
@@ -2459,7 +2466,7 @@ fn status_arrays(comm: &SimpleCommunicator) {
             "class of the truncated element's MPI_ERROR"
         );
         sends.wait();
-    }
+    });
     comm.barrier();
 
     // Step 7, `MPI_Waitall` over more requests than the 16 the backend keeps inline (`Scratch` in
@@ -3145,6 +3152,26 @@ fn out_handles(comm: &SimpleCommunicator) {
             );
         }
     }
+}
+
+/// Runs `body` with a duplicate of `comm` on which `MPI_ERRORS_RETURN` is set, and with
+/// [`ErrorsReturn`] on `MPI_COMM_WORLD` and `MPI_COMM_SELF`. MPICH reports `MPI_ERR_IN_STATUS` of
+/// a request array through the handler of `MPI_COMM_WORLD`, Open MPI through the one of the
+/// request's communicator: both are switched, and put back on drop, also while a failed assertion
+/// unwinds. The duplicate is freed when `body` returns or unwinds, before the handlers are put
+/// back. `body` gets the duplicate's handle.
+fn with_errors_return_dup<R>(
+    comm: &SimpleCommunicator,
+    body: impl FnOnce(ffi::MPI_Comm) -> R,
+) -> R {
+    let _errors_return = ErrorsReturn::set();
+    let dup = comm.duplicate();
+    let dup_raw = dup.as_raw();
+    check(
+        unsafe { ffi::MPI_Comm_set_errhandler(dup_raw, ffi::RSMPI_ERRORS_RETURN()) },
+        "MPI_Comm_set_errhandler",
+    );
+    body(dup_raw)
 }
 
 /// `MPI_ERRORS_RETURN` on `MPI_COMM_WORLD` and `MPI_COMM_SELF` for as long as the value lives. An
@@ -9167,6 +9194,10 @@ struct WCall {
     recvcounts: Vec<c_int>,
     rdispls: Vec<ffi::MPI_Aint>,
     recvtypes: Vec<usize>,
+    /// `sdispls` and `rdispls` as the `int` arrays of `MPI_Alltoallw` and `MPI_Ialltoallw`. They
+    /// are fields because a nonblocking call may read them until it completes.
+    sdispls_i: Vec<c_int>,
+    rdispls_i: Vec<c_int>,
     /// The receive buffer the call must leave: the sentinel, with the received elements in place.
     expected: Vec<i32>,
 }
@@ -9206,6 +9237,8 @@ impl WCall {
             recvtypes.push(handle);
         }
         let recvbuf = vec![W_SENTINEL; expected.len()];
+        let sdispls_i = Self::int_displs(&sdispls);
+        let rdispls_i = Self::int_displs(&rdispls);
         WCall {
             sendbuf,
             recvbuf,
@@ -9215,6 +9248,8 @@ impl WCall {
             recvcounts,
             rdispls,
             recvtypes,
+            sdispls_i,
+            rdispls_i,
             expected,
         }
     }
@@ -9226,20 +9261,16 @@ impl WCall {
 
     /// `MPI_Alltoallw` on `comm`, with the send arguments as they are.
     fn alltoallw(&mut self, comm: ffi::MPI_Comm) {
-        let (sdispls, rdispls) = (
-            Self::int_displs(&self.sdispls),
-            Self::int_displs(&self.rdispls),
-        );
         check(
             unsafe {
                 ffi::MPI_Alltoallw(
                     self.sendbuf.as_ptr().cast(),
                     self.sendcounts.as_ptr(),
-                    sdispls.as_ptr(),
+                    self.sdispls_i.as_ptr(),
                     self.sendtypes.as_ptr(),
                     self.recvbuf.as_mut_ptr().cast(),
                     self.recvcounts.as_ptr(),
-                    rdispls.as_ptr(),
+                    self.rdispls_i.as_ptr(),
                     self.recvtypes.as_ptr(),
                     comm,
                 )
@@ -9268,12 +9299,92 @@ impl WCall {
         );
     }
 
+    /// `MPI_Ialltoallw` on `comm`, with the send arguments as they are. Returns the request, which
+    /// is not `MPI_REQUEST_NULL`. The arrays and buffers of `self` must stay alive and unchanged
+    /// until the request completes.
+    fn ialltoallw(&mut self, comm: ffi::MPI_Comm) -> ffi::MPI_Request {
+        let mut request = ffi::RSMPI_REQUEST_NULL();
+        check(
+            unsafe {
+                ffi::MPI_Ialltoallw(
+                    self.sendbuf.as_ptr().cast(),
+                    self.sendcounts.as_ptr(),
+                    self.sdispls_i.as_ptr(),
+                    self.sendtypes.as_ptr(),
+                    self.recvbuf.as_mut_ptr().cast(),
+                    self.recvcounts.as_ptr(),
+                    self.rdispls_i.as_ptr(),
+                    self.recvtypes.as_ptr(),
+                    comm,
+                    &mut request,
+                )
+            },
+            "MPI_Ialltoallw",
+        );
+        assert_ne!(
+            request,
+            ffi::RSMPI_REQUEST_NULL(),
+            "MPI_Ialltoallw wrote a request"
+        );
+        request
+    }
+
+    /// `MPI_Ineighbor_alltoallw` on `comm`, as [`WCall::ialltoallw`].
+    fn ineighbor_alltoallw(&mut self, comm: ffi::MPI_Comm) -> ffi::MPI_Request {
+        let mut request = ffi::RSMPI_REQUEST_NULL();
+        check(
+            unsafe {
+                ffi::MPI_Ineighbor_alltoallw(
+                    self.sendbuf.as_ptr().cast(),
+                    self.sendcounts.as_ptr(),
+                    self.sdispls.as_ptr(),
+                    self.sendtypes.as_ptr(),
+                    self.recvbuf.as_mut_ptr().cast(),
+                    self.recvcounts.as_ptr(),
+                    self.rdispls.as_ptr(),
+                    self.recvtypes.as_ptr(),
+                    comm,
+                    &mut request,
+                )
+            },
+            "MPI_Ineighbor_alltoallw",
+        );
+        assert_ne!(
+            request,
+            ffi::RSMPI_REQUEST_NULL(),
+            "MPI_Ineighbor_alltoallw wrote a request"
+        );
+        request
+    }
+
     /// Every byte of the receive buffer: the received elements, and the sentinel everywhere else
     /// (the bytes before the first block, the gaps of a vector, the unused tail of each block and
     /// every block of a `MPI_PROC_NULL` slot).
     fn check_received(&self, what: &str) {
         assert_eq!(self.recvbuf, self.expected, "{what}");
     }
+}
+
+/// The call of rank `rank` for `MPI_IN_PLACE` over `peers` (6.8, p. 224): the receive buffer
+/// starts with what rank `rank` sends to each peer, laid out as the receive side lays out what
+/// arrives, and the result is the same as without `MPI_IN_PLACE`.
+fn w_in_place_call(types: &WTypes, rank: c_int, peers: &[c_int]) -> WCall {
+    let mut call = WCall::new(types, rank, peers, peers);
+    for (j, &d) in peers.iter().enumerate() {
+        let first = W_BASE_BYTES / 4 + W_RECV_BLOCK * j;
+        let at = if WTypes::odd(d) { W_RECV_ODD } else { W_EVEN };
+        for (k, &e) in at.iter().enumerate() {
+            call.recvbuf[first + e] = w_value(rank, d, k);
+        }
+    }
+    call
+}
+
+/// What a call under `MPI_IN_PLACE` passes for the ignored send arguments: `sendtypes` holds a
+/// value that is no handle in any family, and the counts and displacements are -1, so a call
+/// that read them would fail or panic. Returns `(sendtypes, counts_and_displacements)`.
+fn w_ignored(n: usize) -> (Vec<usize>, Vec<c_int>) {
+    (vec![usize::MAX; n], vec![-1 as c_int; n])
 }
 
 /// A topology communicator of `w_collectives` with the neighbour lists of the calling rank, in
@@ -9431,17 +9542,8 @@ fn w_collectives(comm: &SimpleCommunicator) {
     // value that is no handle in any family and the counts and displacements -1, so a call that read them
     // would fail or panic. The receive buffer starts with what rank `rank` sends to each peer,
     // laid out as the receive side lays out what arrives.
-    let mut call = WCall::new(&types, rank, &everyone, &everyone);
-    for (j, &d) in everyone.iter().enumerate() {
-        let first = W_BASE_BYTES / 4 + W_RECV_BLOCK * j;
-        let at = if WTypes::odd(d) { W_RECV_ODD } else { W_EVEN };
-        for (k, &e) in at.iter().enumerate() {
-            call.recvbuf[first + e] = w_value(rank, d, k);
-        }
-    }
-    let ignored_types = vec![usize::MAX; everyone.len()];
-    let ignored = vec![-1 as c_int; everyone.len()];
-    let rdispls = WCall::int_displs(&call.rdispls);
+    let mut call = w_in_place_call(&types, rank, &everyone);
+    let (ignored_types, ignored) = w_ignored(everyone.len());
     check(
         unsafe {
             ffi::MPI_Alltoallw(
@@ -9451,7 +9553,7 @@ fn w_collectives(comm: &SimpleCommunicator) {
                 ignored_types.as_ptr(),
                 call.recvbuf.as_mut_ptr().cast(),
                 call.recvcounts.as_ptr(),
-                rdispls.as_ptr(),
+                call.rdispls_i.as_ptr(),
                 call.recvtypes.as_ptr(),
                 comm.as_raw(),
             )
@@ -9523,4 +9625,450 @@ fn w_collectives(comm: &SimpleCommunicator) {
         call.neighbor_alltoallw(topology.comm.raw());
         call.check_received(&format!("MPI_Neighbor_alltoallw on a {}", topology.name));
     }
+
+    w_nonblocking(comm, &types);
+}
+
+/// What `held_datatype_arrays()` must be, per family: on the MPICH ABI `base + posted`, where
+/// `posted` is the number of `w` requests this scenario has posted and not yet completed, and on
+/// the Open MPI and standard ABIs always 0 (their arms pass the caller's arrays through and hold
+/// nothing). The family comes from the loader, never from the count.
+struct WHeld {
+    mpich: bool,
+    base: usize,
+}
+
+impl WHeld {
+    fn new() -> Self {
+        let library = ffi::loader::library().expect("the MPI library of the scenario is loaded");
+        WHeld {
+            mpich: library.family == ffi::detect::Family::Mpich,
+            base: ffi::held_datatype_arrays(),
+        }
+    }
+
+    fn expect(&self, posted: usize, what: &str) {
+        let want = if self.mpich { self.base + posted } else { 0 };
+        assert_eq!(
+            ffi::held_datatype_arrays(),
+            want,
+            "held datatype arrays {what} (base {}, mpich {})",
+            self.base,
+            self.mpich
+        );
+    }
+}
+
+/// The completion call of step D of [`w_nonblocking`].
+#[derive(Clone, Copy, PartialEq)]
+enum WForm {
+    Test,
+    Waitall,
+    Waitany,
+    Waitsome,
+    Testall,
+    Testany,
+    Testsome,
+}
+
+/// Completes `reqs` (a `w` request and an `MPI_Ibarrier`, or the `w` request alone for
+/// [`WForm::Test`]) with one call form only, until both are done. `MPI_Wait` is step A.
+fn w_complete(form: WForm, reqs: &mut [ffi::MPI_Request; 2]) {
+    let undefined = ffi::RSMPI_UNDEFINED();
+    let mut done = 0;
+    match form {
+        WForm::Test => loop {
+            let mut flag: c_int = -1;
+            check(
+                unsafe { ffi::MPI_Test(&mut reqs[0], &mut flag, ffi::RSMPI_STATUS_IGNORE()) },
+                "MPI_Test",
+            );
+            if flag != 0 {
+                break;
+            }
+        },
+        WForm::Waitall => check(
+            unsafe { ffi::MPI_Waitall(2, reqs.as_mut_ptr(), ffi::RSMPI_STATUSES_IGNORE()) },
+            "MPI_Waitall",
+        ),
+        WForm::Testall => loop {
+            let mut flag: c_int = -1;
+            check(
+                unsafe {
+                    ffi::MPI_Testall(
+                        2,
+                        reqs.as_mut_ptr(),
+                        &mut flag,
+                        ffi::RSMPI_STATUSES_IGNORE(),
+                    )
+                },
+                "MPI_Testall",
+            );
+            if flag != 0 {
+                break;
+            }
+        },
+        // `MPI_Waitany` completes exactly one request per call while one is active.
+        WForm::Waitany => {
+            for _ in 0..2 {
+                let mut index: c_int = -1;
+                check(
+                    unsafe {
+                        ffi::MPI_Waitany(
+                            2,
+                            reqs.as_mut_ptr(),
+                            &mut index,
+                            ffi::RSMPI_STATUS_IGNORE(),
+                        )
+                    },
+                    "MPI_Waitany",
+                );
+                assert!((0..2).contains(&index), "Waitany index {index}");
+            }
+        }
+        WForm::Testany => {
+            while done < 2 {
+                let (mut index, mut flag): (c_int, c_int) = (-1, -1);
+                check(
+                    unsafe {
+                        ffi::MPI_Testany(
+                            2,
+                            reqs.as_mut_ptr(),
+                            &mut index,
+                            &mut flag,
+                            ffi::RSMPI_STATUS_IGNORE(),
+                        )
+                    },
+                    "MPI_Testany",
+                );
+                if flag != 0 {
+                    assert!((0..2).contains(&index), "Testany index {index}");
+                    done += 1;
+                }
+            }
+        }
+        WForm::Waitsome | WForm::Testsome => {
+            while done < 2 {
+                let mut statuses = [preset_status(); 2];
+                let mut outcount: c_int = -1;
+                let mut indices: [c_int; 2] = [-1; 2];
+                let rc = unsafe {
+                    if form == WForm::Testsome {
+                        ffi::MPI_Testsome(
+                            2,
+                            reqs.as_mut_ptr(),
+                            &mut outcount,
+                            indices.as_mut_ptr(),
+                            statuses.as_mut_ptr(),
+                        )
+                    } else {
+                        ffi::MPI_Waitsome(
+                            2,
+                            reqs.as_mut_ptr(),
+                            &mut outcount,
+                            indices.as_mut_ptr(),
+                            statuses.as_mut_ptr(),
+                        )
+                    }
+                };
+                check(rc, "MPI_Waitsome/MPI_Testsome");
+                assert_ne!(outcount, undefined, "an active request remains");
+                assert!((0..=2).contains(&outcount), "outcount {outcount}");
+                done += outcount;
+            }
+        }
+    }
+}
+
+/// `MPI_Ialltoallw` and `MPI_Ineighbor_alltoallw` (MPI-4.1 section 6.12), steps A-H, all on a
+/// duplicate of the scenario's communicator. On the MPICH ABI the backend keeps the narrowed
+/// datatype arrays of such a request until a completion call reports it complete; every step
+/// checks `held_datatype_arrays()` against [`WHeld`]. Every request is completed and every
+/// communicator freed before the function returns.
+///
+/// A: `Ialltoallw` and `MPI_Wait`, then the caller's arrays overwritten after completion (the
+/// backend must never read them again: this is not evidence about the lifetime of its own
+/// copies). B: `MPI_IN_PLACE`. C: `Ineighbor_alltoallw` on the three topologies. D: each other
+/// completion form alone. E: `MPI_Test` that does not complete. F: `MPI_ERR_IN_STATUS`. G:
+/// `MPI_UNDEFINED`. H: `MPI_Request_free` on a pending request (MPICH only).
+fn w_nonblocking(comm: &SimpleCommunicator, types: &WTypes) {
+    let (size, rank) = (comm.size(), comm.rank());
+    let (prev, next) = ((rank + size - 1) % size, (rank + 1) % size);
+    let everyone: Vec<c_int> = (0..size).collect();
+    let held = WHeld::new();
+    let dup = comm.duplicate();
+    let dup_raw = dup.as_raw();
+
+    // Step A: `Ialltoallw` completed with `MPI_Wait`.
+    {
+        let mut call = WCall::new(types, rank, &everyone, &everyone);
+        let mut request = call.ialltoallw(dup_raw);
+        held.expect(1, "after the post of Ialltoallw");
+        complete_request("Ialltoallw", &mut request);
+        held.expect(0, "after MPI_Wait of Ialltoallw");
+        call.check_received("MPI_Ialltoallw");
+        // The caller's arrays after completion: types null, counts and displacements -1. The
+        // backend never reads them again, so the received data stays as it is.
+        call.sendtypes.fill(ffi::RSMPI_DATATYPE_NULL());
+        call.recvtypes.fill(ffi::RSMPI_DATATYPE_NULL());
+        call.sendcounts.fill(-1);
+        call.recvcounts.fill(-1);
+        call.sdispls_i.fill(-1);
+        call.rdispls_i.fill(-1);
+        call.check_received("MPI_Ialltoallw after the caller's arrays were overwritten");
+    }
+
+    // Step B: `Ialltoallw` under `MPI_IN_PLACE`.
+    {
+        let mut call = w_in_place_call(types, rank, &everyone);
+        let (ignored_types, ignored) = w_ignored(everyone.len());
+        let mut request = ffi::RSMPI_REQUEST_NULL();
+        check(
+            unsafe {
+                ffi::MPI_Ialltoallw(
+                    ffi::RSMPI_IN_PLACE(),
+                    ignored.as_ptr(),
+                    ignored.as_ptr(),
+                    ignored_types.as_ptr(),
+                    call.recvbuf.as_mut_ptr().cast(),
+                    call.recvcounts.as_ptr(),
+                    call.rdispls_i.as_ptr(),
+                    call.recvtypes.as_ptr(),
+                    dup_raw,
+                    &mut request,
+                )
+            },
+            "MPI_Ialltoallw in place",
+        );
+        held.expect(1, "after the post of Ialltoallw in place");
+        complete_request("Ialltoallw in place", &mut request);
+        held.expect(0, "after MPI_Wait of Ialltoallw in place");
+        call.check_received("MPI_Ialltoallw in place");
+    }
+
+    // Step C: `Ineighbor_alltoallw` on the three topologies.
+    for topology in [w_cart(&dup), w_graph(&dup), w_star(&dup)] {
+        let mut call = WCall::new(types, rank, &topology.dests, &topology.sources);
+        let mut request = call.ineighbor_alltoallw(topology.comm.raw());
+        held.expect(1, &format!("after the post on a {}", topology.name));
+        complete_request("Ineighbor_alltoallw", &mut request);
+        held.expect(0, &format!("after MPI_Wait on a {}", topology.name));
+        call.check_received(&format!("MPI_Ineighbor_alltoallw on a {}", topology.name));
+    }
+
+    // Step D: every other completion form on its own. The array forms get the `w` request and an
+    // `MPI_Ibarrier`, so that the array mixes request kinds (section 6.12). Every rank runs the
+    // same forms in the same order.
+    for (name, form) in [
+        ("MPI_Test", WForm::Test),
+        ("MPI_Waitall", WForm::Waitall),
+        ("MPI_Waitany", WForm::Waitany),
+        ("MPI_Waitsome", WForm::Waitsome),
+        ("MPI_Testall", WForm::Testall),
+        ("MPI_Testany", WForm::Testany),
+        ("MPI_Testsome", WForm::Testsome),
+    ] {
+        let mut call = WCall::new(types, rank, &everyone, &everyone);
+        let mut reqs = [call.ialltoallw(dup_raw), ffi::RSMPI_REQUEST_NULL()];
+        if form != WForm::Test {
+            check(
+                unsafe { ffi::MPI_Ibarrier(dup_raw, &mut reqs[1]) },
+                "MPI_Ibarrier",
+            );
+        }
+        held.expect(1, &format!("after the post, completed by {name}"));
+        w_complete(form, &mut reqs);
+        assert_eq!(
+            reqs,
+            [ffi::RSMPI_REQUEST_NULL(); 2],
+            "{name}: both requests are MPI_REQUEST_NULL"
+        );
+        held.expect(0, &format!("after {name}"));
+        call.check_received(name);
+    }
+
+    // Step E: `MPI_Test` that does not complete, on the distributed-graph star. The leaves post
+    // first. Their only in-neighbour is rank 0, which posts only after every leaf has sent "go"
+    // on a separate duplicate, so no value can have arrived at the first `MPI_Test`: it reports
+    // `flag == 0` by data dependence, and must leave the handle and the held arrays alone.
+    {
+        let go = comm.duplicate();
+        let star = w_star(&dup);
+        let mut call = WCall::new(types, rank, &star.dests, &star.sources);
+        if rank == 0 {
+            for leaf in 1..size {
+                let (value, _) = go.process_at_rank(leaf).receive::<i32>();
+                assert_eq!(value, leaf, "go message of rank {leaf}");
+            }
+            let mut request = call.ineighbor_alltoallw(star.comm.raw());
+            held.expect(1, "after the post of rank 0 (star)");
+            complete_request("Ineighbor_alltoallw on rank 0", &mut request);
+            held.expect(0, "after MPI_Wait of rank 0 (star)");
+        } else {
+            let mut request = call.ineighbor_alltoallw(star.comm.raw());
+            let posted = request;
+            held.expect(1, "after the post of a leaf (star)");
+            let mut flag: c_int = -1;
+            check(
+                unsafe { ffi::MPI_Test(&mut request, &mut flag, ffi::RSMPI_STATUS_IGNORE()) },
+                "MPI_Test",
+            );
+            assert_eq!(flag, 0, "nothing can have arrived before rank 0 posts");
+            assert_eq!(request, posted, "an incomplete MPI_Test keeps the handle");
+            held.expect(1, "after an incomplete MPI_Test");
+            go.process_at_rank(0).send(&rank);
+            loop {
+                check(
+                    unsafe { ffi::MPI_Test(&mut request, &mut flag, ffi::RSMPI_STATUS_IGNORE()) },
+                    "MPI_Test",
+                );
+                if flag != 0 {
+                    break;
+                }
+            }
+            assert_eq!(request, ffi::RSMPI_REQUEST_NULL(), "completed MPI_Test");
+            held.expect(0, "after the completing MPI_Test (star)");
+        }
+        call.check_received("MPI_Ineighbor_alltoallw on the star after a pending MPI_Test");
+    }
+
+    // Step F: `MPI_ERR_IN_STATUS`. A `w` request and a receive that truncates go through
+    // `MPI_Testall` under `MPI_ERRORS_RETURN` (the guard and the duplicate of the `status_arrays`
+    // step 6). Which elements the library nulls is its choice (the standard says only that an
+    // element that is still pending has the status `MPI_ERR_PENDING`), so the assertion is the
+    // invariant: the `w` entry is held exactly while its handle is not `MPI_REQUEST_NULL`.
+    with_errors_return_dup(comm, |f_comm| {
+        const F_TAG: c_int = 7_062;
+        let mut call = WCall::new(types, rank, &everyone, &everyone);
+        let mut small = vec![0i32; 1];
+        let mut reqs = [
+            call.ialltoallw(f_comm),
+            raw_irecv(f_comm, &mut small, prev, F_TAG),
+        ];
+        let mut sends = Sends::new(f_comm);
+        sends.push(vec![1, 2, 3], next, F_TAG);
+        let mut statuses = [preset_status(); 2];
+        let rc = loop {
+            let mut flag: c_int = -1;
+            let rc =
+                unsafe { ffi::MPI_Testall(2, reqs.as_mut_ptr(), &mut flag, statuses.as_mut_ptr()) };
+            if flag != 0 || rc != ffi::RSMPI_SUCCESS() {
+                break rc;
+            }
+        };
+        assert_eq!(
+            error_class(rc),
+            ffi::RSMPI_ERR_IN_STATUS(),
+            "Testall class of rc"
+        );
+        let active = reqs[0] != ffi::RSMPI_REQUEST_NULL();
+        held.expect(
+            usize::from(active),
+            "after MPI_ERR_IN_STATUS (held exactly while the w handle is active)",
+        );
+        println!(
+            "rank {rank}: w_collectives: ERR_IN_STATUS w element {}",
+            if active { "still active" } else { "released" }
+        );
+        if active {
+            complete_request(
+                "the w element left active by MPI_ERR_IN_STATUS",
+                &mut reqs[0],
+            );
+            held.expect(0, "after completing the w element");
+        }
+        if reqs[1] != ffi::RSMPI_REQUEST_NULL() {
+            // A library may keep the truncating receive allocated after `MPI_ERR_IN_STATUS`
+            // (its error is already in the status): `MPI_Wait` frees it and returns that error,
+            // which is ignored here.
+            let _ = unsafe { ffi::MPI_Wait(&mut reqs[1], ffi::RSMPI_STATUS_IGNORE()) };
+        }
+        call.check_received("MPI_Ialltoallw next to a truncating receive");
+        sends.wait();
+    });
+
+    // Step G: `MPI_UNDEFINED` from all-inactive arrays, with one `w` request outstanding: no
+    // handle changes, so nothing is released.
+    {
+        let mut call = WCall::new(types, rank, &everyone, &everyone);
+        let mut request = call.ialltoallw(dup_raw);
+        held.expect(1, "after the post (MPI_UNDEFINED)");
+        let undefined = ffi::RSMPI_UNDEFINED();
+        let mut inactive = [ffi::RSMPI_REQUEST_NULL(); 2];
+        let mut index: c_int = -1;
+        check(
+            unsafe {
+                ffi::MPI_Waitany(
+                    2,
+                    inactive.as_mut_ptr(),
+                    &mut index,
+                    ffi::RSMPI_STATUS_IGNORE(),
+                )
+            },
+            "MPI_Waitany on null requests",
+        );
+        assert_eq!(index, undefined, "Waitany index on all-null requests");
+        let mut statuses = [preset_status(); 2];
+        let mut indices: [c_int; 2] = [-1; 2];
+        let mut outcount: c_int = -1;
+        check(
+            unsafe {
+                ffi::MPI_Testsome(
+                    2,
+                    inactive.as_mut_ptr(),
+                    &mut outcount,
+                    indices.as_mut_ptr(),
+                    statuses.as_mut_ptr(),
+                )
+            },
+            "MPI_Testsome on null requests",
+        );
+        assert_eq!(
+            outcount, undefined,
+            "Testsome outcount on all-null requests"
+        );
+        held.expect(1, "after MPI_UNDEFINED calls");
+        complete_request("Ialltoallw (MPI_UNDEFINED step)", &mut request);
+        held.expect(0, "after MPI_Wait (MPI_UNDEFINED step)");
+        call.check_received("MPI_Ialltoallw (MPI_UNDEFINED step)");
+    }
+
+    // Step H, MPICH only: `MPI_Request_free` on a pending `w` request is refused before the
+    // library is called (it is erroneous, MPI-4.1 section 6.12), the request is unchanged and
+    // still held, and `MPI_Wait` completes it. The other families hold nothing and the backend
+    // does not intercept the call there, so the step is left out.
+    if held.mpich {
+        let mut call = WCall::new(types, rank, &everyone, &everyone);
+        let mut request = call.ialltoallw(dup_raw);
+        let posted = request;
+        held.expect(1, "after the post (Request_free)");
+        let outcome = catch_unwind(AssertUnwindSafe(|| unsafe {
+            ffi::MPI_Request_free(&mut request)
+        }));
+        let payload = match outcome {
+            Err(payload) => payload,
+            Ok(rc) => panic!("MPI_Request_free was not refused (rc {rc})"),
+        };
+        let refusal = payload
+            .downcast_ref::<ffi::UnsupportedMpiCall>()
+            .expect("the refusal is an UnsupportedMpiCall");
+        assert_eq!(refusal.name, "Request_free");
+        assert_eq!(refusal.reason, ffi::UnsupportedReason::PendingCollective);
+        assert!(
+            refusal.to_string().contains("MPI-4.1 section 6.12"),
+            "refusal text: {refusal}"
+        );
+        // Counted only now that the payload has matched exactly.
+        EXPECTED_REFUSALS.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(
+            request, posted,
+            "a refused MPI_Request_free keeps the handle"
+        );
+        held.expect(1, "after the refused MPI_Request_free");
+        complete_request("Ialltoallw after the refusal", &mut request);
+        held.expect(0, "after MPI_Wait following the refusal");
+        call.check_received("MPI_Ialltoallw after a refused MPI_Request_free");
+    }
+
+    held.expect(0, "at the end of w_collectives");
 }
