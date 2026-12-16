@@ -81,9 +81,21 @@ run_example() {
     </dev/null >"${log}" 2>&1 || rc=$?
 }
 
+# The names a stub can panic under, read from the one call each stub makes. The extraction below
+# keeps only these: ranks write their backtraces into the same log without synchronisation, so a
+# line break can be lost and the next rank's `N: ` prefix or frame glued to a name (`MPI_Op_create`
+# + `mpi_native_sys` -> `MPI_Op_creatempi_native_sys`, `MPI_Comm_spawn` + `4: ` ->
+# `MPI_Comm_spawn4`; both seen on the ubuntu-26.04 MPICH leg). A token that is not a whole stub
+# name is an interleaving artifact, not a second stub, and is dropped here; if that leaves no
+# name at all, the run is repeated by the retry below.
+stub_names="${log_dir}/stub-names"
+grep -o 'crate::stub("MPI[A-Za-z0-9_]*")' mpi-native-sys/src/stubs.rs \
+  | sed 's/^crate::stub("//; s/")$//' | sort -u >"${stub_names}"
+
 # Distinct stubs of the log, one per line.
 stubs_in_log() {
-  grep -a -o 'mpi_native_sys::stubs::MPIX\{0,1\}_[A-Za-z0-9_]*' "${log}" | sed 's/.*:://' | sort -u
+  grep -a -o 'mpi_native_sys::stubs::MPI[A-Za-z0-9_]*' "${log}" \
+    | sed 's/.*:://' | grep -x -F -f "${stub_names}" | sort -u
 }
 
 num_ok=0
