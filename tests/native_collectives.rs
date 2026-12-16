@@ -121,6 +121,7 @@ const SCENARIOS: &[(&str, Scenario)] = &[
     ("mpi_io_nonblocking", mpi_io_nonblocking),
     ("mpi_io_split", mpi_io_split),
     ("mpi_io_shared", mpi_io_shared),
+    ("rma_windows", rma_windows),
     (
         "all_reduce_arithmetic_and_bit_ops",
         all_reduce_arithmetic_and_bit_ops,
@@ -5386,6 +5387,650 @@ fn mpi_io_shared(comm: &SimpleCommunicator) {
             family.name()
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// One-sided windows: scenario `rma_windows`.
+// ---------------------------------------------------------------------------------------------
+
+/// A rank-tagged value of the one-sided scenario: `round` and `j` tell the writes of one rank
+/// apart, `r + 1` the ranks (at most 100 of them, so the values do not overlap).
+fn rma_tag(round: i32, r: c_int, j: c_int) -> i32 {
+    100_000 * round + 1000 * (r + 1) + j
+}
+
+/// The initial content of element `i` of the window of rank `r`: negative, so it is never a tag,
+/// and different for every rank and position.
+fn rma_init(r: c_int, i: usize) -> i32 {
+    -(1000 * (r + 1) + i as i32)
+}
+
+/// A rank-tagged buffer of `n` elements for a window over memory the caller owns.
+fn rma_buffer(rank: c_int, n: usize) -> Vec<i32> {
+    (0..n).map(|i| rma_init(rank, i)).collect()
+}
+
+/// `MPI_Win_create` over `mem` with a displacement unit of one `i32`. The window starts as
+/// `MPI_WIN_NULL`, so a dropped write-back shows.
+fn rma_create(comm: &SimpleCommunicator, mem: &mut [i32]) -> ffi::MPI_Win {
+    let mut win = ffi::RSMPI_WIN_NULL();
+    check(
+        unsafe {
+            ffi::MPI_Win_create(
+                mem.as_mut_ptr().cast(),
+                std::mem::size_of_val(mem) as ffi::MPI_Aint,
+                size_of::<i32>() as c_int,
+                ffi::RSMPI_INFO_NULL(),
+                comm.as_raw(),
+                &mut win,
+            )
+        },
+        "MPI_Win_create",
+    );
+    assert_ne!(win, ffi::RSMPI_WIN_NULL(), "Win_create wrote a window");
+    win
+}
+
+/// `MPI_Win_free`, which sets the handle to `MPI_WIN_NULL` (MPI-4.1 section 12.2.5).
+fn rma_free(win: &mut ffi::MPI_Win) {
+    check(unsafe { ffi::MPI_Win_free(win) }, "MPI_Win_free");
+    assert_eq!(
+        *win,
+        ffi::RSMPI_WIN_NULL(),
+        "Win_free writes MPI_WIN_NULL back"
+    );
+}
+
+/// The window attributes of MPI-4.1 section 12.2.6, each read through the pointer type Table 12.1
+/// gives: `WIN_BASE` is the base address itself (`void *`), `WIN_SIZE` points to an `MPI_Aint`, the
+/// other three point to an `int`. `flag` is true each time.
+struct WinAttrs {
+    base: usize,
+    size: ffi::MPI_Aint,
+    disp_unit: c_int,
+    flavor: c_int,
+    model: c_int,
+}
+
+fn rma_attribute(win: ffi::MPI_Win, key: c_int, what: &str) -> *mut c_void {
+    let mut value: *mut c_void = ptr::null_mut();
+    let mut flag: c_int = 0;
+    check(
+        unsafe {
+            ffi::MPI_Win_get_attr(win, key, (&mut value as *mut *mut c_void).cast(), &mut flag)
+        },
+        what,
+    );
+    assert_ne!(flag, 0, "{what}: flag");
+    value
+}
+
+fn rma_attributes(win: ffi::MPI_Win) -> WinAttrs {
+    let base = rma_attribute(win, ffi::RSMPI_WIN_BASE(), "Win_get_attr(WIN_BASE)") as usize;
+    let size = rma_attribute(win, ffi::RSMPI_WIN_SIZE(), "Win_get_attr(WIN_SIZE)");
+    let disp_unit = rma_attribute(
+        win,
+        ffi::RSMPI_WIN_DISP_UNIT(),
+        "Win_get_attr(WIN_DISP_UNIT)",
+    );
+    let flavor = rma_attribute(
+        win,
+        ffi::RSMPI_WIN_CREATE_FLAVOR(),
+        "Win_get_attr(WIN_CREATE_FLAVOR)",
+    );
+    let model = rma_attribute(win, ffi::RSMPI_WIN_MODEL(), "Win_get_attr(WIN_MODEL)");
+    for (name, p) in [
+        ("WIN_SIZE", size),
+        ("WIN_DISP_UNIT", disp_unit),
+        ("WIN_CREATE_FLAVOR", flavor),
+        ("WIN_MODEL", model),
+    ] {
+        assert!(!p.is_null(), "{name} points to its value");
+    }
+    unsafe {
+        WinAttrs {
+            base,
+            size: *size.cast::<ffi::MPI_Aint>(),
+            disp_unit: *disp_unit.cast::<c_int>(),
+            flavor: *flavor.cast::<c_int>(),
+            model: *model.cast::<c_int>(),
+        }
+    }
+}
+
+/// The handler of `win`, released again (the handle `MPI_Win_get_errhandler` returns is a new
+/// reference, also for the predefined handlers, like the one of a file).
+fn rma_errhandler(win: ffi::MPI_Win) -> ffi::MPI_Errhandler {
+    let mut handler: ffi::MPI_Errhandler = 0;
+    check(
+        unsafe { ffi::MPI_Win_get_errhandler(win, &mut handler) },
+        "MPI_Win_get_errhandler",
+    );
+    assert_ne!(
+        handler,
+        ffi::RSMPI_ERRHANDLER_NULL(),
+        "Win_get_errhandler wrote a handle"
+    );
+    let seen = handler;
+    check(
+        unsafe { ffi::MPI_Errhandler_free(&mut handler) },
+        "MPI_Errhandler_free",
+    );
+    seen
+}
+
+fn rma_put(win: ffi::MPI_Win, values: &[i32], target: c_int, disp: usize) {
+    let int = ffi::RSMPI_INT();
+    check(
+        unsafe {
+            ffi::MPI_Put(
+                values.as_ptr().cast(),
+                values.len() as c_int,
+                int,
+                target,
+                disp as ffi::MPI_Aint,
+                values.len() as c_int,
+                int,
+                win,
+            )
+        },
+        "MPI_Put",
+    );
+}
+
+fn rma_get(win: ffi::MPI_Win, out: &mut [i32], target: c_int, disp: usize) {
+    let int = ffi::RSMPI_INT();
+    check(
+        unsafe {
+            ffi::MPI_Get(
+                out.as_mut_ptr().cast(),
+                out.len() as c_int,
+                int,
+                target,
+                disp as ffi::MPI_Aint,
+                out.len() as c_int,
+                int,
+                win,
+            )
+        },
+        "MPI_Get",
+    );
+}
+
+/// Reads `out.len()` elements of the window of `target` from displacement `disp`, through
+/// `MPI_Get` under a shared lock. After the writers' unlock and a barrier this is the one way the
+/// scenario reads a remote update: a plain load of window memory is not promised to show it under
+/// `MPI_WIN_SEPARATE` (MPI-4.1 section 12.7).
+fn rma_locked_get(win: ffi::MPI_Win, out: &mut [i32], target: c_int, disp: usize) {
+    check(
+        unsafe { ffi::MPI_Win_lock(ffi::RSMPI_LOCK_SHARED(), target, 0, win) },
+        "MPI_Win_lock (shared)",
+    );
+    rma_get(win, out, target, disp);
+    check(
+        unsafe { ffi::MPI_Win_unlock(target, win) },
+        "MPI_Win_unlock",
+    );
+}
+
+/// `rma_windows`: one-sided communication over windows, `MPI_Win_create` and `MPI_Win_allocate`
+/// through the passive and the two active synchronisations. Needs 2 to 100 ranks (the tagged
+/// values). Each step frees its window and checks the handle is `MPI_WIN_NULL` afterwards, and
+/// every checked value is read where the standard promises it: through `MPI_Get` for a remote
+/// update, and through a local load only after the `MPI_Win_wait` or `MPI_Win_test` that ends a
+/// post-start-complete-wait exposure (section 12.7, rule 6). The assertion arguments are hints and
+/// only values that are true are passed; no effect of a hint is asserted. No error handler of
+/// the communicator is changed; step C sets one on its own window, which it frees.
+fn rma_windows(comm: &SimpleCommunicator) {
+    let size = comm.size();
+    assert!(
+        (2..=100).contains(&size),
+        "rma_windows: 2 to 100 ranks (the value layout)"
+    );
+    rma_step_create_attributes(comm);
+    rma_step_allocate(comm);
+    rma_step_queries(comm);
+    rma_step_fence(comm);
+    rma_step_pscw(comm);
+    rma_step_lock(comm);
+}
+
+/// A. `MPI_Win_create` over a rank-local buffer of `4 + rank` elements and the five attributes
+/// (section 12.2.6).
+fn rma_step_create_attributes(comm: &SimpleCommunicator) {
+    let rank = comm.rank();
+    let n = 4 + rank as usize;
+    let mut mem = rma_buffer(rank, n);
+    let mut win = rma_create(comm, &mut mem);
+    let a = rma_attributes(win);
+    assert_eq!(a.base, mem.as_ptr() as usize, "A: WIN_BASE is the buffer");
+    assert_eq!(
+        a.size,
+        (n * size_of::<i32>()) as ffi::MPI_Aint,
+        "A: WIN_SIZE is the byte size of this rank's buffer"
+    );
+    assert_eq!(
+        a.disp_unit,
+        size_of::<i32>() as c_int,
+        "A: WIN_DISP_UNIT is the unit passed to Win_create"
+    );
+    assert_eq!(
+        a.flavor,
+        ffi::RSMPI_WIN_FLAVOR_CREATE(),
+        "A: WIN_CREATE_FLAVOR of Win_create"
+    );
+    assert!(
+        a.model == ffi::RSMPI_WIN_SEPARATE() || a.model == ffi::RSMPI_WIN_UNIFIED(),
+        "A: WIN_MODEL {} is SEPARATE or UNIFIED",
+        a.model
+    );
+    rma_free(&mut win);
+}
+
+/// B. `MPI_Win_allocate` with `8 * (rank + 1)` bytes on each rank.
+fn rma_step_allocate(comm: &SimpleCommunicator) {
+    let rank = comm.rank();
+    let bytes = 8 * (rank as usize + 1);
+    let mut baseptr: *mut c_void = ptr::null_mut();
+    let mut win = ffi::RSMPI_WIN_NULL();
+    check(
+        unsafe {
+            ffi::MPI_Win_allocate(
+                bytes as ffi::MPI_Aint,
+                size_of::<i32>() as c_int,
+                ffi::RSMPI_INFO_NULL(),
+                comm.as_raw(),
+                (&mut baseptr as *mut *mut c_void).cast(),
+                &mut win,
+            )
+        },
+        "MPI_Win_allocate",
+    );
+    assert_ne!(win, ffi::RSMPI_WIN_NULL(), "Win_allocate wrote a window");
+    assert!(!baseptr.is_null(), "B: Win_allocate wrote the base pointer");
+    let a = rma_attributes(win);
+    assert_eq!(a.base, baseptr as usize, "B: WIN_BASE is the allocation");
+    assert_eq!(
+        a.size, bytes as ffi::MPI_Aint,
+        "B: WIN_SIZE is this rank's size"
+    );
+    assert_eq!(a.disp_unit, size_of::<i32>() as c_int, "B: WIN_DISP_UNIT");
+    assert_eq!(
+        a.flavor,
+        ffi::RSMPI_WIN_FLAVOR_ALLOCATE(),
+        "B: WIN_CREATE_FLAVOR of Win_allocate"
+    );
+    assert!(
+        a.model == ffi::RSMPI_WIN_SEPARATE() || a.model == ffi::RSMPI_WIN_UNIFIED(),
+        "B: WIN_MODEL {} is SEPARATE or UNIFIED",
+        a.model
+    );
+    rma_free(&mut win);
+}
+
+/// C. The group, the info and the error handler of a window (sections 12.2.6, 12.2.7 and 9.3). The
+/// default handler of a window is `MPI_ERRORS_ARE_FATAL` (section 12.6.1); after
+/// `MPI_Win_set_errhandler` the window reports the handler set. Both returned handles are freed.
+fn rma_step_queries(comm: &SimpleCommunicator) {
+    let rank = comm.rank();
+    let mut mem = rma_buffer(rank, 4);
+    let mut win = rma_create(comm, &mut mem);
+
+    // The group of the window is the group of the communicator it was created over.
+    let from_comm = new_group(
+        |g| unsafe { ffi::MPI_Comm_group(comm.as_raw(), g) },
+        "MPI_Comm_group",
+    );
+    let from_win = new_group(
+        |g| unsafe { ffi::MPI_Win_get_group(win, g) },
+        "MPI_Win_get_group",
+    );
+    let mut relation: c_int = -1;
+    check(
+        unsafe { ffi::MPI_Group_compare(from_win.as_raw(), from_comm.as_raw(), &mut relation) },
+        "MPI_Group_compare",
+    );
+    assert_eq!(
+        relation,
+        ffi::RSMPI_IDENT(),
+        "C: the window's group is the communicator's"
+    );
+    drop(from_win);
+    drop(from_comm);
+
+    // The info is a new object that must be freed. The hints a window reports differ per
+    // library, so only that it is an info object with a count is asserted.
+    let mut info = ffi::RSMPI_INFO_NULL();
+    check(
+        unsafe { ffi::MPI_Win_get_info(win, &mut info) },
+        "MPI_Win_get_info",
+    );
+    assert_ne!(
+        info,
+        ffi::RSMPI_INFO_NULL(),
+        "C: Win_get_info wrote a handle"
+    );
+    let mut nkeys: Count = -1;
+    check(
+        unsafe { ffi::MPI_Info_get_nkeys(info, &mut nkeys) },
+        "MPI_Info_get_nkeys on the window's info",
+    );
+    assert!(nkeys >= 0, "C: the window's info has a key count");
+    check(unsafe { ffi::MPI_Info_free(&mut info) }, "MPI_Info_free");
+    assert_eq!(
+        info,
+        ffi::RSMPI_INFO_NULL(),
+        "C: Info_free writes INFO_NULL"
+    );
+
+    assert_eq!(
+        rma_errhandler(win),
+        ffi::RSMPI_ERRORS_ARE_FATAL(),
+        "C: a window starts with MPI_ERRORS_ARE_FATAL (section 12.6.1)"
+    );
+    check(
+        unsafe { ffi::MPI_Win_set_errhandler(win, ffi::RSMPI_ERRORS_RETURN()) },
+        "MPI_Win_set_errhandler",
+    );
+    assert_eq!(
+        rma_errhandler(win),
+        ffi::RSMPI_ERRORS_RETURN(),
+        "C: the window reports the handler set on it"
+    );
+    rma_free(&mut win);
+}
+
+/// D. Fence epochs over a window of `3 * size` elements: the first `2 * size` take two-element
+/// puts (rank `s` writes `[2s, 2s + 2)` of rank `s + 1`), the last `size` take one accumulate each
+/// (rank `s` adds to element `2 * size + s` of rank `s + 1`). Every location is written by one
+/// origin in one epoch and read in another, never both in the same epoch (the result of such
+/// accesses is undefined, section 12.7). The four epochs are: puts, a get of the predecessor's
+/// put, accumulates, a get of the own window. The own window is read through `MPI_Get` to the
+/// own rank, not by a local load.
+///
+/// The assertions are true where they are passed: the get epoch starts with `NOSTORE | NOPUT`
+/// (no local store since the previous fence and no put or accumulate until the next one), the
+/// first fence has `NOPRECEDE` and the last `NOSUCCEED`, each on every rank.
+fn rma_step_fence(comm: &SimpleCommunicator) {
+    let rank = comm.rank();
+    let size = comm.size();
+    let (me, ranks) = (rank as usize, size as usize);
+    let next = (rank + 1) % size;
+    let prev = (rank + size - 1) % size;
+    let prev_prev = (prev + size - 1) % size;
+    let sum = ffi::RSMPI_SUM();
+    let int = ffi::RSMPI_INT();
+    let len = 3 * ranks;
+    let mut mem = rma_buffer(rank, len);
+    let mut win = rma_create(comm, &mut mem);
+    let fence = |assert: c_int, what: &str| {
+        check(unsafe { ffi::MPI_Win_fence(assert, win) }, what);
+    };
+
+    fence(ffi::RSMPI_MODE_NOPRECEDE(), "MPI_Win_fence (NOPRECEDE)");
+    let put = [rma_tag(1, rank, 0), rma_tag(1, rank, 1)];
+    rma_put(win, &put, next, 2 * me);
+    fence(
+        ffi::RSMPI_MODE_NOSTORE() | ffi::RSMPI_MODE_NOPUT(),
+        "MPI_Win_fence (NOSTORE | NOPUT)",
+    );
+    let mut got = [0i32; 2];
+    rma_get(win, &mut got, prev, 2 * prev_prev as usize);
+    fence(0, "MPI_Win_fence (after the get)");
+    let acc = [rma_tag(2, rank, 0)];
+    check(
+        unsafe {
+            ffi::MPI_Accumulate(
+                acc.as_ptr().cast(),
+                1,
+                int,
+                next,
+                (2 * ranks + me) as ffi::MPI_Aint,
+                1,
+                int,
+                sum,
+                win,
+            )
+        },
+        "MPI_Accumulate",
+    );
+    fence(0, "MPI_Win_fence (after the accumulate)");
+    let mut own = vec![0i32; len];
+    rma_get(win, &mut own, rank, 0);
+    fence(ffi::RSMPI_MODE_NOSUCCEED(), "MPI_Win_fence (NOSUCCEED)");
+
+    // What the predecessor's predecessor put into the predecessor.
+    assert_eq!(
+        got,
+        [rma_tag(1, prev_prev, 0), rma_tag(1, prev_prev, 1)],
+        "D: the get returns what rank {prev_prev} put into rank {prev}"
+    );
+    // The own window: untouched elements keep their initial value, the put pair and the
+    // accumulated element are those of the predecessor.
+    let mut expected = rma_buffer(rank, len);
+    let from = prev as usize;
+    expected[2 * from] = rma_tag(1, prev, 0);
+    expected[2 * from + 1] = rma_tag(1, prev, 1);
+    expected[2 * ranks + from] += rma_tag(2, prev, 0);
+    assert_eq!(own, expected, "D: the window after put and accumulate");
+    rma_free(&mut win);
+}
+
+/// E. Post, start, complete, wait and test (section 12.5.2). Rank 0 exposes its window to the
+/// other ranks, which put one tagged element each at element `r` of rank 0. Round 1 ends the
+/// exposure with `MPI_Win_wait`, round 2 with a loop of `MPI_Win_test` until it returns true;
+/// never both on one epoch. Rank 0 checks its own buffer after each round with a local load, which
+/// section 12.7 (rule 6) makes visible once `MPI_Win_wait` has returned; `MPI_Win_test` returning
+/// true is the case in which `MPI_Win_wait` would have returned (section 12.5.2). The groups come
+/// from `MPI_Win_get_group`.
+fn rma_step_pscw(comm: &SimpleCommunicator) {
+    let rank = comm.rank();
+    let size = comm.size();
+    let ranks = size as usize;
+    let mut mem = rma_buffer(rank, ranks);
+    let mut win = rma_create(comm, &mut mem);
+    let all = new_group(
+        |g| unsafe { ffi::MPI_Win_get_group(win, g) },
+        "MPI_Win_get_group",
+    );
+    let zero = [0 as c_int];
+    let origins = new_group(
+        |g| unsafe { ffi::MPI_Group_excl(all.as_raw(), 1, zero.as_ptr(), g) },
+        "MPI_Group_excl",
+    );
+    let target = new_group(
+        |g| unsafe { ffi::MPI_Group_incl(all.as_raw(), 1, zero.as_ptr(), g) },
+        "MPI_Group_incl",
+    );
+    let base = mem.as_mut_ptr();
+    for round in 1..=2 {
+        if rank == 0 {
+            check(
+                unsafe { ffi::MPI_Win_post(origins.as_raw(), 0, win) },
+                "MPI_Win_post",
+            );
+            if round == 1 {
+                check(unsafe { ffi::MPI_Win_wait(win) }, "MPI_Win_wait");
+            } else {
+                let mut done: c_int = 0;
+                while done == 0 {
+                    check(unsafe { ffi::MPI_Win_test(win, &mut done) }, "MPI_Win_test");
+                }
+            }
+            for r in 1..ranks {
+                let value = unsafe { ptr::read_volatile(base.add(r)) };
+                assert_eq!(
+                    value,
+                    rma_tag(round, r as c_int, 0),
+                    "E: round {round}: the element rank {r} put"
+                );
+            }
+            // The own element is not written by anyone.
+            assert_eq!(
+                unsafe { ptr::read_volatile(base) },
+                rma_init(0, 0),
+                "E: round {round}: element 0 is untouched"
+            );
+        } else {
+            check(
+                unsafe { ffi::MPI_Win_start(target.as_raw(), 0, win) },
+                "MPI_Win_start",
+            );
+            // The origin buffer lives until `MPI_Win_complete` returns.
+            let source = [rma_tag(round, rank, 0)];
+            rma_put(win, &source, 0, rank as usize);
+            check(unsafe { ffi::MPI_Win_complete(win) }, "MPI_Win_complete");
+        }
+        // Keeps round 2's post behind round 1's wait on every rank, whichever way a rank ended
+        // its epoch.
+        comm.barrier();
+    }
+    drop(target);
+    drop(origins);
+    drop(all);
+    rma_free(&mut win);
+}
+
+/// F. Passive target: exclusive lock, shared lock, `lock_all` and the flushes, and
+/// `MPI_Compare_and_swap`. Element 0 of rank 0 is a counter; element `1 + k * size + r` takes the
+/// `k`-th put of rank `r` (to rank `r + 1`); the last element of rank 0 is the swap cell. Every
+/// checked value is read through `MPI_Get` under a lock after the writers' unlock and a barrier,
+/// never by a plain load of window memory (not promised to show it under `MPI_WIN_SEPARATE`).
+/// The order of the fetched counter values is not asserted: only that they are `0..size`.
+fn rma_step_lock(comm: &SimpleCommunicator) {
+    let rank = comm.rank();
+    let size = comm.size();
+    let ranks = size as usize;
+    let next = (rank + 1) % size;
+    let prev = (rank + size - 1) % size;
+    let int = ffi::RSMPI_INT();
+    let sum = ffi::RSMPI_SUM();
+    let len = 4 * ranks + 2;
+    let cell = len - 1;
+    let mut mem = rma_buffer(rank, len);
+    mem[0] = 0;
+    let mut win = rma_create(comm, &mut mem);
+
+    // Every rank adds one to the counter of rank 0 under an exclusive lock.
+    let one = 1i32;
+    let mut before = -1i32;
+    check(
+        unsafe { ffi::MPI_Win_lock(ffi::RSMPI_LOCK_EXCLUSIVE(), 0, 0, win) },
+        "MPI_Win_lock (exclusive)",
+    );
+    check(
+        unsafe {
+            ffi::MPI_Fetch_and_op(
+                (&one as *const i32).cast(),
+                (&mut before as *mut i32).cast(),
+                int,
+                0,
+                0,
+                sum,
+                win,
+            )
+        },
+        "MPI_Fetch_and_op",
+    );
+    check(unsafe { ffi::MPI_Win_unlock(0, win) }, "MPI_Win_unlock");
+    comm.barrier();
+    let mut counter = [-1i32];
+    rma_locked_get(win, &mut counter, 0, 0);
+    assert_eq!(counter[0], size, "F: the counter is the number of ranks");
+    let mut fetched = vec![-1i32; size as usize];
+    comm.all_gather_into(&before, &mut fetched[..]);
+    fetched.sort_unstable();
+    assert_eq!(
+        fetched,
+        (0..size).collect::<Vec<_>>(),
+        "F: the fetched values are a permutation of 0..size (no order asserted)"
+    );
+    comm.barrier();
+
+    // `lock_all` with NOCHECK: nobody holds or requests an exclusive lock between the barriers.
+    // Four puts of one element each into the next rank, each completed a different way.
+    let values: Vec<i32> = (0..4).map(|k| rma_tag(3 + k, rank, k)).collect();
+    check(
+        unsafe { ffi::MPI_Win_lock_all(ffi::RSMPI_MODE_NOCHECK(), win) },
+        "MPI_Win_lock_all (NOCHECK)",
+    );
+    let slot = |k: usize, r: c_int| 1 + k * ranks + r as usize;
+    rma_put(win, &values[0..1], next, slot(0, rank));
+    check(unsafe { ffi::MPI_Win_flush(next, win) }, "MPI_Win_flush");
+    rma_put(win, &values[1..2], next, slot(1, rank));
+    check(
+        unsafe { ffi::MPI_Win_flush_local(next, win) },
+        "MPI_Win_flush_local",
+    );
+    rma_put(win, &values[2..3], next, slot(2, rank));
+    check(unsafe { ffi::MPI_Win_flush_all(win) }, "MPI_Win_flush_all");
+    rma_put(win, &values[3..4], next, slot(3, rank));
+    check(
+        unsafe { ffi::MPI_Win_flush_local_all(win) },
+        "MPI_Win_flush_local_all",
+    );
+    check(
+        unsafe { ffi::MPI_Win_unlock_all(win) },
+        "MPI_Win_unlock_all",
+    );
+    comm.barrier();
+    let mut own = vec![-1i32; len];
+    rma_locked_get(win, &mut own, rank, 0);
+    let mut expected = rma_buffer(rank, len);
+    expected[0] = if rank == 0 { size } else { 0 };
+    for k in 0..4 {
+        expected[slot(k, prev)] = rma_tag(3 + k as i32, prev, k as c_int);
+    }
+    assert_eq!(own, expected, "F: the window after the four puts");
+    comm.barrier();
+
+    // `MPI_Compare_and_swap` on the cell of rank 0, by the last rank alone. The first swap
+    // compares against the known initial value and succeeds, the second against a wrong value
+    // and leaves the cell as it is; both return the old value.
+    if rank == size - 1 {
+        let initial = rma_init(0, cell);
+        let (new_value, wrong) = (rma_tag(9, rank, 0), rma_tag(9, rank, 1));
+        let mut result = -1i32;
+        let mut swap = |compare: i32, new: i32| -> i32 {
+            check(
+                unsafe { ffi::MPI_Win_lock(ffi::RSMPI_LOCK_EXCLUSIVE(), 0, 0, win) },
+                "MPI_Win_lock (exclusive)",
+            );
+            check(
+                unsafe {
+                    ffi::MPI_Compare_and_swap(
+                        (&new as *const i32).cast(),
+                        (&compare as *const i32).cast(),
+                        (&mut result as *mut i32).cast(),
+                        int,
+                        0,
+                        cell as ffi::MPI_Aint,
+                        win,
+                    )
+                },
+                "MPI_Compare_and_swap",
+            );
+            check(unsafe { ffi::MPI_Win_unlock(0, win) }, "MPI_Win_unlock");
+            result
+        };
+        assert_eq!(swap(initial, new_value), initial, "F: swap on a match");
+        assert_eq!(
+            swap(wrong, 0),
+            new_value,
+            "F: swap on a mismatch returns the old value"
+        );
+        let mut now = [-1i32];
+        rma_locked_get(win, &mut now, 0, cell);
+        assert_eq!(now[0], new_value, "F: the mismatching swap left the cell");
+    }
+    comm.barrier();
+    if rank == 0 {
+        let mut now = [-1i32];
+        rma_locked_get(win, &mut now, 0, cell);
+        assert_eq!(now[0], rma_tag(9, size - 1, 0), "F: rank 0 sees the swap");
+    }
+    comm.barrier();
+    rma_free(&mut win);
 }
 
 /// `size_of` of C `long double`: 16 bytes on x86-64 and on AArch64 Linux, 8 on Apple silicon

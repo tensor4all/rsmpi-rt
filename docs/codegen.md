@@ -95,6 +95,21 @@ from before the allowlist grew). `RSMPI_ROOT` is a per-family table value (`Cons
 MPICH and -4 in Open MPI and in the standard ABI, with the header lines cited in the row of `consts.rs`.
 The spawn and connect/accept calls stay stubs.
 
+The one-sided window core (scenario `rma_windows`) is `OUT_HANDLE_KINDS` entries only: `MPI_Win_create` and
+`MPI_Win_allocate` are `ho` (each only writes the new window, MPI-4.1 sections 12.2.1 and 12.2.2), `MPI_Win_free` is `hio`
+(it sets the handle to `MPI_WIN_NULL`, section 12.2.5), and `MPI_Win_get_group`, `_get_info` and `_get_errhandler` are `ho`
+(sections 12.2.6, 12.2.7 and 9.3). `MPI_Win` is a handle like the others, so it takes the `h`, `ho` and `hio` kinds (MPICH narrows it to a
+`c_int`, the other families pass the pointer through). The `size` of `MPI_Win_create` and `MPI_Win_allocate` is an `MPI_Aint`
+(the `width` bucket, which the allowlist opens like the others), and the `baseptr` of `MPI_Win_allocate` is a plain `void *`:
+the address of the caller's pointer, passed through as it is. The generated calls `MPI_Put`, `_Get`, `_Accumulate`,
+`_Fetch_and_op`, `_Compare_and_swap` and the synchronisation calls of the scenario were already thunks. The 17 constants
+(`RSMPI_WIN_NULL`, the keys `RSMPI_WIN_BASE`, `_SIZE`, `_DISP_UNIT`, `_CREATE_FLAVOR` and `_MODEL`, the flavors
+`_FLAVOR_CREATE` and `_FLAVOR_ALLOCATE`, the models `_SEPARATE` and `_UNIFIED`, the five `RSMPI_MODE_NO*` assertions and
+`RSMPI_LOCK_EXCLUSIVE` and `_SHARED`) are rows of `consts.rs` with the header lines of each family cited
+(`sources!(rma_windows)`). The families number the assertions and the models differently, and Open MPI numbers the keys
+by enumerator. The window callbacks, the Fortran conversions and
+the shared-memory and dynamic windows are not part of this set.
+
 The integer-count datatype constructors (scenario `derived_datatypes`) are generated entries of `OUT_HANDLE_KINDS`:
 `MPI_Type_contiguous`, `MPI_Type_vector`, `MPI_Type_indexed`, `MPI_Type_create_indexed_block` and `MPI_Type_dup` are `ho`
 (each only writes its new handle), and `MPI_Type_commit` and `MPI_Type_free` are `hio` (MPI-4.1 section 5.1.9: commit
@@ -157,9 +172,9 @@ Names stay stubs when they take callbacks, handle arrays, `MPI_Status` out-point
 as thunks: a missing symbol raises `NotExported` at the call, so the stub is not needed to keep that behaviour). Integer constants (`MPI_PROC_NULL`, `MPI_ERR_*`, `MPI_MODE_*`,
 `MPI_COMBINER_*`, ...) pass through untranslated, because the `RSMPI_*` accessors already return
 the identified family's values; callers must take them from those accessors. Several accessors
-the generated thunks need (`MPI_LOCK_*`, `MPI_COMBINER_*`, `MPI_ROOT`, ...) are still stubs, so those calls panic at
-the accessor until the constants are carried (`MPI_FILE_NULL`, the file modes, `MPI_DISPLACEMENT_CURRENT` and
-`MPI_SEEK_*` are carried). The sentinel column of `coverage.md` is a name-based heuristic. Pointer sentinels are
+the generated thunks need (`MPI_COMBINER_*`, `MPI_ROOT`, ...) are still stubs, so those calls panic at
+the accessor until the constants are carried (`MPI_FILE_NULL`, the file modes, `MPI_DISPLACEMENT_CURRENT`,
+`MPI_SEEK_*`, `MPI_WIN_NULL`, the window attribute keys, the `MPI_MODE_NO*` assertions and `MPI_LOCK_*` are carried). The sentinel column of `coverage.md` is a name-based heuristic. Pointer sentinels are
 passed through as they are, because the `RSMPI_*` accessors return the loaded family's own value,
 read once from its table like a handle (maintainer decision on
 [#10](https://github.com/tensor4all/rsmpi-rt/issues/10), option (a)): `MPI_IN_PLACE` is `-1`

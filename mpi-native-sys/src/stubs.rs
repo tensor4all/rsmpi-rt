@@ -299,17 +299,6 @@ pub unsafe fn MPI_Type_struct(
     crate::stub("MPI_Type_struct")
 }
 
-pub unsafe fn MPI_Win_allocate(
-    size: MPI_Aint,
-    disp_unit: c_int,
-    info: MPI_Info,
-    comm: MPI_Comm,
-    baseptr: *mut c_void,
-    win: *mut MPI_Win,
-) -> c_int {
-    crate::stub("MPI_Win_allocate")
-}
-
 pub unsafe fn MPI_Win_allocate_shared(
     size: MPI_Aint,
     disp_unit: c_int,
@@ -323,17 +312,6 @@ pub unsafe fn MPI_Win_allocate_shared(
 
 pub unsafe fn MPI_Win_c2f(win: MPI_Win) -> MPI_Fint {
     crate::stub("MPI_Win_c2f")
-}
-
-pub unsafe fn MPI_Win_create(
-    base: *mut c_void,
-    size: MPI_Aint,
-    disp_unit: c_int,
-    info: MPI_Info,
-    comm: MPI_Comm,
-    win: *mut MPI_Win,
-) -> c_int {
-    crate::stub("MPI_Win_create")
 }
 
 pub unsafe fn MPI_Win_create_dynamic(info: MPI_Info, comm: MPI_Comm, win: *mut MPI_Win) -> c_int {
@@ -358,22 +336,6 @@ pub unsafe fn MPI_Win_create_keyval(
 
 pub unsafe fn MPI_Win_f2c(win: MPI_Fint) -> MPI_Win {
     crate::stub("MPI_Win_f2c")
-}
-
-pub unsafe fn MPI_Win_free(win: *mut MPI_Win) -> c_int {
-    crate::stub("MPI_Win_free")
-}
-
-pub unsafe fn MPI_Win_get_errhandler(win: MPI_Win, errhandler: *mut MPI_Errhandler) -> c_int {
-    crate::stub("MPI_Win_get_errhandler")
-}
-
-pub unsafe fn MPI_Win_get_group(win: MPI_Win, group: *mut MPI_Group) -> c_int {
-    crate::stub("MPI_Win_get_group")
-}
-
-pub unsafe fn MPI_Win_get_info(win: MPI_Win, info_used: *mut MPI_Info) -> c_int {
-    crate::stub("MPI_Win_get_info")
 }
 
 pub fn RSMPI_ARGVS_NULL() -> *mut *mut *mut c_char {
@@ -488,62 +450,6 @@ pub fn RSMPI_KEYVAL_INVALID_fn() -> c_int {
     crate::stub("RSMPI_KEYVAL_INVALID_fn")
 }
 
-pub fn RSMPI_LOCK_EXCLUSIVE() -> c_int {
-    crate::stub("RSMPI_LOCK_EXCLUSIVE")
-}
-
-pub fn RSMPI_LOCK_EXCLUSIVE_fn() -> c_int {
-    crate::stub("RSMPI_LOCK_EXCLUSIVE_fn")
-}
-
-pub fn RSMPI_LOCK_SHARED() -> c_int {
-    crate::stub("RSMPI_LOCK_SHARED")
-}
-
-pub fn RSMPI_LOCK_SHARED_fn() -> c_int {
-    crate::stub("RSMPI_LOCK_SHARED_fn")
-}
-
-pub fn RSMPI_MODE_NOCHECK() -> c_int {
-    crate::stub("RSMPI_MODE_NOCHECK")
-}
-
-pub fn RSMPI_MODE_NOCHECK_fn() -> c_int {
-    crate::stub("RSMPI_MODE_NOCHECK_fn")
-}
-
-pub fn RSMPI_MODE_NOPRECEDE() -> c_int {
-    crate::stub("RSMPI_MODE_NOPRECEDE")
-}
-
-pub fn RSMPI_MODE_NOPRECEDE_fn() -> c_int {
-    crate::stub("RSMPI_MODE_NOPRECEDE_fn")
-}
-
-pub fn RSMPI_MODE_NOPUT() -> c_int {
-    crate::stub("RSMPI_MODE_NOPUT")
-}
-
-pub fn RSMPI_MODE_NOPUT_fn() -> c_int {
-    crate::stub("RSMPI_MODE_NOPUT_fn")
-}
-
-pub fn RSMPI_MODE_NOSTORE() -> c_int {
-    crate::stub("RSMPI_MODE_NOSTORE")
-}
-
-pub fn RSMPI_MODE_NOSTORE_fn() -> c_int {
-    crate::stub("RSMPI_MODE_NOSTORE_fn")
-}
-
-pub fn RSMPI_MODE_NOSUCCEED() -> c_int {
-    crate::stub("RSMPI_MODE_NOSUCCEED")
-}
-
-pub fn RSMPI_MODE_NOSUCCEED_fn() -> c_int {
-    crate::stub("RSMPI_MODE_NOSUCCEED_fn")
-}
-
 pub fn RSMPI_NO_OP() -> MPI_Op {
     crate::stub("RSMPI_NO_OP")
 }
@@ -608,52 +514,12 @@ pub fn RSMPI_TYPE_NULL_DELETE_FN_fn() -> MPI_Type_delete_attr_function {
     crate::stub("RSMPI_TYPE_NULL_DELETE_FN_fn")
 }
 
-pub fn RSMPI_WIN_BASE() -> c_int {
-    crate::stub("RSMPI_WIN_BASE")
-}
-
-pub fn RSMPI_WIN_BASE_fn() -> c_int {
-    crate::stub("RSMPI_WIN_BASE_fn")
-}
-
-pub fn RSMPI_WIN_CREATE_FLAVOR() -> c_int {
-    crate::stub("RSMPI_WIN_CREATE_FLAVOR")
-}
-
-pub fn RSMPI_WIN_CREATE_FLAVOR_fn() -> c_int {
-    crate::stub("RSMPI_WIN_CREATE_FLAVOR_fn")
-}
-
-pub fn RSMPI_WIN_DISP_UNIT() -> c_int {
-    crate::stub("RSMPI_WIN_DISP_UNIT")
-}
-
-pub fn RSMPI_WIN_DISP_UNIT_fn() -> c_int {
-    crate::stub("RSMPI_WIN_DISP_UNIT_fn")
-}
-
 pub fn RSMPI_WIN_DUP_FN() -> MPI_Win_copy_attr_function {
     crate::stub("RSMPI_WIN_DUP_FN")
 }
 
 pub fn RSMPI_WIN_DUP_FN_fn() -> MPI_Win_copy_attr_function {
     crate::stub("RSMPI_WIN_DUP_FN_fn")
-}
-
-pub fn RSMPI_WIN_FLAVOR_ALLOCATE() -> c_int {
-    crate::stub("RSMPI_WIN_FLAVOR_ALLOCATE")
-}
-
-pub fn RSMPI_WIN_FLAVOR_ALLOCATE_fn() -> c_int {
-    crate::stub("RSMPI_WIN_FLAVOR_ALLOCATE_fn")
-}
-
-pub fn RSMPI_WIN_FLAVOR_CREATE() -> c_int {
-    crate::stub("RSMPI_WIN_FLAVOR_CREATE")
-}
-
-pub fn RSMPI_WIN_FLAVOR_CREATE_fn() -> c_int {
-    crate::stub("RSMPI_WIN_FLAVOR_CREATE_fn")
 }
 
 pub fn RSMPI_WIN_FLAVOR_DYNAMIC() -> c_int {
@@ -672,18 +538,6 @@ pub fn RSMPI_WIN_FLAVOR_SHARED_fn() -> c_int {
     crate::stub("RSMPI_WIN_FLAVOR_SHARED_fn")
 }
 
-pub fn RSMPI_WIN_MODEL() -> c_int {
-    crate::stub("RSMPI_WIN_MODEL")
-}
-
-pub fn RSMPI_WIN_MODEL_fn() -> c_int {
-    crate::stub("RSMPI_WIN_MODEL_fn")
-}
-
-pub fn RSMPI_WIN_NULL() -> MPI_Win {
-    crate::stub("RSMPI_WIN_NULL")
-}
-
 pub fn RSMPI_WIN_NULL_COPY_FN() -> MPI_Win_copy_attr_function {
     crate::stub("RSMPI_WIN_NULL_COPY_FN")
 }
@@ -698,32 +552,4 @@ pub fn RSMPI_WIN_NULL_DELETE_FN() -> MPI_Win_delete_attr_function {
 
 pub fn RSMPI_WIN_NULL_DELETE_FN_fn() -> MPI_Win_delete_attr_function {
     crate::stub("RSMPI_WIN_NULL_DELETE_FN_fn")
-}
-
-pub fn RSMPI_WIN_NULL_fn() -> MPI_Win {
-    crate::stub("RSMPI_WIN_NULL_fn")
-}
-
-pub fn RSMPI_WIN_SEPARATE() -> c_int {
-    crate::stub("RSMPI_WIN_SEPARATE")
-}
-
-pub fn RSMPI_WIN_SEPARATE_fn() -> c_int {
-    crate::stub("RSMPI_WIN_SEPARATE_fn")
-}
-
-pub fn RSMPI_WIN_SIZE() -> c_int {
-    crate::stub("RSMPI_WIN_SIZE")
-}
-
-pub fn RSMPI_WIN_SIZE_fn() -> c_int {
-    crate::stub("RSMPI_WIN_SIZE_fn")
-}
-
-pub fn RSMPI_WIN_UNIFIED() -> c_int {
-    crate::stub("RSMPI_WIN_UNIFIED")
-}
-
-pub fn RSMPI_WIN_UNIFIED_fn() -> c_int {
-    crate::stub("RSMPI_WIN_UNIFIED_fn")
 }

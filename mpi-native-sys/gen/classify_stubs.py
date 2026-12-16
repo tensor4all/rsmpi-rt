@@ -136,6 +136,18 @@ OUT_HANDLE_KINDS = {
     "MPI_File_get_info": {"info_used": "ho"},
     "MPI_File_get_view": {"etype": "ho", "filetype": "ho"},
     "MPI_File_get_errhandler": {"errhandler": "ho"},
+    # One-sided windows (scenario `rma_windows`). `MPI_Win` is a handle like the others, so `ho`
+    # and `hio` convert it both ways. `MPI_Win_create` and `MPI_Win_allocate` only write their new
+    # window (MPI-4.1 sections 12.2.1 and 12.2.2), `MPI_Win_free` sets it to `MPI_WIN_NULL`
+    # (section 12.2.5), the three getters write a new group, info or errhandler handle (sections
+    # 12.2.6, 12.2.7 and 9.3). The `baseptr` of `MPI_Win_allocate` is a plain `void *` (the address of
+    # the pointer the library fills in), passed through as it is.
+    "MPI_Win_create": {"win": "ho"},
+    "MPI_Win_allocate": {"win": "ho"},
+    "MPI_Win_free": {"win": "hio"},
+    "MPI_Win_get_group": {"group": "ho"},
+    "MPI_Win_get_info": {"info_used": "ho"},
+    "MPI_Win_get_errhandler": {"errhandler": "ho"},
     # Request producers (scenarios `requests` and `nonblocking_collectives`). The request is the
     # only out-handle, written only when the call succeeded: on failure no request exists.
     # `MPI_Wait` and `MPI_Test` take the request in and out and are hand-written (`functions.rs`).

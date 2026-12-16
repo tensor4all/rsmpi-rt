@@ -155,9 +155,19 @@ values are cited only. `MPI_Register_datarep` stays a stub. An MPICH
 built without ROMIO exports no `MPI_File_*` symbol (unconfirmed: no CI lane runs such a library, see
 [#17](https://github.com/tensor4all/rsmpi-rt/issues/17#issuecomment-7510953438)), so a carried
 `MPI_File_*` call raises `UnsupportedMpiCall` with `reason: NotExported` there. This is shown only
-with a patched copy of each lane's library, not with that build. Integer constants
-pass through untranslated, so take them from the `RSMPI_*` accessors; several (`MPI_LOCK_*`,
-`MPI_COMBINER_F90_*`, ...) are still stubs;
+with a patched copy of each lane's library, not with that build.
+One-sided windows are carried for creation and the three synchronisations (scenario `rma_windows`): `MPI_Win_create`,
+`MPI_Win_allocate` and `MPI_Win_free` (the window is an `ho`/`hio` out-handle, `MPI_Win_free` leaves `RSMPI_WIN_NULL` in it),
+`MPI_Win_get_group`, `_get_info` and `_get_errhandler`, `RSMPI_WIN_NULL`, the window attribute keys `RSMPI_WIN_BASE`, `_SIZE`,
+`_DISP_UNIT`, `_CREATE_FLAVOR` and `_MODEL`, the values `RSMPI_WIN_FLAVOR_CREATE`, `_FLAVOR_ALLOCATE`, `_SEPARATE` and `_UNIFIED`, the
+assertions `RSMPI_MODE_NOCHECK`, `_NOSTORE`, `_NOPUT`, `_NOPRECEDE` and `_NOSUCCEED`, and `RSMPI_LOCK_EXCLUSIVE` and `_SHARED`. The calls
+that were already generated and are now reached by the scenario are `MPI_Put`, `_Get`, `_Accumulate`, `_Fetch_and_op`,
+`_Compare_and_swap`, `MPI_Win_fence`, `_post`, `_start`, `_complete`, `_wait`, `_test`, `_lock`, `_unlock`, `_lock_all`,
+`_unlock_all`, `_flush`, `_flush_all`, `_flush_local`, `_flush_local_all`, `_get_attr` and `_set_errhandler`. The `MODE_*` values rest on the
+cited headers and on the library accepting them (the standard lets an implementation ignore an assertion), and the standard ABI family
+has no CI lane: its values are cited only. The shared-memory and dynamic windows, the request-based calls and `RSMPI_REPLACE`/`RSMPI_NO_OP`
+are not carried yet, and neither are the callbacks and the Fortran conversions of windows. Integer constants
+pass through untranslated, so take them from the `RSMPI_*` accessors; several (`MPI_COMBINER_F90_*`, ...) are still stubs;
 the error classes (`MPI_ERR_*`), the attribute keys and the type classes are carried. Every other name in `ffi` is a stub that panics with an `UnsupportedMpiCall` payload and
 increments `mpi_native_sys::stub_hits()`. `ci/run-native-scenarios.sh` runs the scenarios under
 `mpiexec` on whatever MPI library is installed (the lanes and versions CI runs are described in
