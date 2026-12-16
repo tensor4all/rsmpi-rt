@@ -22,6 +22,7 @@ jobs:
 
       - name: Install system dependencies
         run: |
+          ci/drop-microsoft-apt-source.sh
           sudo apt-get update
           sudo apt-get install -y llvm-dev libclang-dev pkgconf libmpich-dev
 
