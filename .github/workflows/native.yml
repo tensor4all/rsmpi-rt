@@ -48,11 +48,26 @@ jobs:
       # allocates the datatype arrays that the stage watches; the Open MPI arms pass the caller's
       # arrays through.
       #
+      # What the dynamic-process calls cannot do on a leg is declared here, with the reason as the
+      # value, and nowhere else: `no_dynamic_processes` leaves the scenario `dynamic_processes` and
+      # the examples `spawn` and `spawn_multiple` out (RSMPI_NATIVE_NO_DYNAMIC_PROCESSES),
+      # `no_open_port` leaves out the step of the scenario that needs `MPI_Open_port`
+      # (RSMPI_NATIVE_NO_OPEN_PORT). They are limits of the library or the launcher of that leg, not
+      # of the backend. ci/examples-common.sh accepts each only on the leg it was written for, and
+      # ci/run-native-scenarios.sh requires the scenario's stated line for each. Step B (the
+      # `MPI_Comm_spawn_multiple` scenario step) is left out where ci/examples-common.sh skips
+      # that example (Open MPI 5.x), by the same rule, and needs no declaration here.
+      #
       # The family each leg must load is RSMPI_NATIVE_EXPECT_FAMILY, and
       # ci/run-native-scenarios.sh fails unless the run reports it, with the right rank count.
       matrix:
         include:
-          - {image: ubuntu-26.04, mpi_package: libmpich-dev, family: mpich-abi, version_prefix: "4.3.", valgrind: "1"}
+          - image: ubuntu-26.04
+            mpi_package: libmpich-dev
+            family: mpich-abi
+            version_prefix: "4.3."
+            valgrind: "1"
+            no_open_port: "MPI_Open_port fails in this MPICH on the runner (internal_Open_port: no space for port_name tag), also in a plain C program"
           - {image: ubuntu-26.04, mpi_package: libopenmpi-dev, family: openmpi-abi, version_prefix: "5.0."}
           - image: ubuntu-24.04
             mpi_package: libmpich-dev
@@ -62,6 +77,7 @@ jobs:
             launcher_package: openmpi-bin
             mpiexec: ci/mpiexec-via-openmpi.sh
             ucx_tls: self,sm,tcp
+            no_dynamic_processes: "this MPICH (UCX netmod, started by Open MPI's mpirun) fails MPI_Comm_spawn (Error in spawn call), MPI_Open_port (not supported with ucx netmod) and MPI_Comm_join (Unable to establish a port)"
           - {image: ubuntu-24.04, mpi_package: libopenmpi-dev, family: openmpi-abi, version_prefix: "4.1."}
     steps:
       - uses: actions/checkout@v4
@@ -100,6 +116,9 @@ jobs:
           UCX_TLS_OF_THE_LEG: ${{ matrix.ucx_tls }}
           # "1" on the MPICH legs: run the valgrind stage. Empty elsewhere.
           RSMPI_NATIVE_VALGRIND: ${{ matrix.valgrind }}
+          # Empty on the legs that leave nothing out (see the comment above the matrix).
+          RSMPI_NATIVE_NO_DYNAMIC_PROCESSES: ${{ matrix.no_dynamic_processes }}
+          RSMPI_NATIVE_NO_OPEN_PORT: ${{ matrix.no_open_port }}
         run: |
           if [ -n "${UCX_TLS_OF_THE_LEG}" ]; then export UCX_TLS="${UCX_TLS_OF_THE_LEG}"; fi
           ci/run-native-scenarios.sh
@@ -111,6 +130,9 @@ jobs:
           # Empty on the legs that use their own mpiexec.
           MPIEXEC: ${{ matrix.mpiexec }}
           UCX_TLS_OF_THE_LEG: ${{ matrix.ucx_tls }}
+          # The family and the declarations only for the check of ci/examples-common.sh.
+          RSMPI_NATIVE_EXPECT_FAMILY: ${{ matrix.family }}
+          RSMPI_NATIVE_NO_DYNAMIC_PROCESSES: ${{ matrix.no_dynamic_processes }}
         run: |
           if [ -n "${UCX_TLS_OF_THE_LEG}" ]; then export UCX_TLS="${UCX_TLS_OF_THE_LEG}"; fi
           ci/run-examples-native.sh

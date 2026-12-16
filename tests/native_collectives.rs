@@ -123,6 +123,7 @@ const SCENARIOS: &[(&str, Scenario)] = &[
     ("mpi_io_shared", mpi_io_shared),
     ("rma_windows", rma_windows),
     ("rma_windows_more", rma_windows_more),
+    ("dynamic_processes", dynamic_processes),
     (
         "all_reduce_arithmetic_and_bit_ops",
         all_reduce_arithmetic_and_bit_ops,
@@ -195,9 +196,16 @@ fn main() {
         }
     }
 
-    let selected = match selected_scenarios() {
-        Ok(selected) => selected,
-        Err(msg) => exit_pre_init(Some(&mut watchdog), msg),
+    // A spawned child of the scenario `dynamic_processes` may carry a step tag instead of a
+    // scenario name; whether this process is a child is decided after `MPI_Init_thread`.
+    let child_args = dyn_child_args();
+    let selected = if child_args.is_some() {
+        Vec::new()
+    } else {
+        match selected_scenarios() {
+            Ok(selected) => selected,
+            Err(msg) => exit_pre_init(Some(&mut watchdog), msg),
+        }
     };
 
     match preinit_fail_rank() {
@@ -225,6 +233,7 @@ fn main() {
 
     // The host's part: initialize MPI and hand over a duplicate of MPI_COMM_WORLD.
     let mut raw: ffi::MPI_Comm = 0;
+    let mut parent: ffi::MPI_Comm = ffi::RSMPI_COMM_NULL();
     let init_result = catch_unwind(AssertUnwindSafe(|| unsafe {
         let mut provided = 0;
         let rc = ffi::MPI_Init_thread(
@@ -235,6 +244,15 @@ fn main() {
         );
         if rc != ffi::RSMPI_SUCCESS() {
             return Err(format!("MPI_Init_thread returned {rc}"));
+        }
+        // A process that `MPI_Comm_spawn` or `MPI_Comm_spawn_multiple` started (scenario
+        // `dynamic_processes`) has a parent and runs the child's part, not the scenarios.
+        let rc = ffi::MPI_Comm_get_parent(&mut parent);
+        if rc != ffi::RSMPI_SUCCESS() {
+            return Err(format!("MPI_Comm_get_parent returned {rc}"));
+        }
+        if parent != ffi::RSMPI_COMM_NULL() {
+            return Ok(());
         }
         let rc = ffi::MPI_Comm_dup(ffi::RSMPI_COMM_WORLD(), &mut raw);
         if rc != ffi::RSMPI_SUCCESS() {
@@ -254,6 +272,26 @@ fn main() {
             Some(&mut watchdog),
             format_args!("MPI initialization panicked: {}", panic_message(&payload)),
         ),
+    }
+
+    if parent != ffi::RSMPI_COMM_NULL() {
+        // The child of a spawn: its checks print their own lines and decide the exit status; the
+        // parents hear about a failed check through the exchange, and a child that never
+        // starts or hangs ends in the watchdog of the parents' step.
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let ok = catch_unwind(AssertUnwindSafe(|| dyn_child_main(parent, &args))).unwrap_or_else(
+            |payload| {
+                println!("child: FAILED ({})", panic_message(&payload));
+                false
+            },
+        );
+        watchdog.disarm();
+        if ok {
+            unsafe { check(ffi::MPI_Finalize(), "MPI_Finalize") };
+            std::process::exit(0);
+        }
+        let _ = std::io::stdout().flush();
+        std::process::exit(1);
     }
 
     // rsmpi-rt's part: adopt the host's communicator without owning it.
@@ -6724,6 +6762,724 @@ fn rma_more_step_replace_no_op(comm: &SimpleCommunicator) {
     );
     comm.barrier();
     rma_free(&mut win);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Dynamic processes: scenario `dynamic_processes` (`MPI_Comm_spawn`, `MPI_Comm_spawn_multiple`,
+// `MPI_Open_port`, `MPI_Comm_accept`, `MPI_Comm_connect`, `MPI_Close_port`, `MPI_Comm_join`,
+// `MPI_Comm_disconnect`, and the sentinels `MPI_ARGV_NULL`, `MPI_ARGVS_NULL` and
+// `MPI_ERRCODES_IGNORE`).
+// ---------------------------------------------------------------------------------------------
+
+/// The first argument of a spawned child that carries a step tag: `dynamic-child=<tag>`. A child
+/// is told apart from a normal run by `MPI_Comm_get_parent` (not by this argument, because a
+/// child spawned with `MPI_ARGV_NULL` has no argument at all); the argument only has to be
+/// recognised before the scenario names are read.
+const DYN_ARG_PREFIX: &str = "dynamic-child=";
+/// Children of `MPI_Comm_spawn`, and the processes per command of `MPI_Comm_spawn_multiple`.
+const DYN_SPAWN_CHILDREN: c_int = 2;
+const DYN_MULTI_COMMANDS: [c_int; 2] = [2, 1];
+/// What a parent rank adds to its rank in the value it sends the children, and a child to its rank
+/// in `MPI_COMM_WORLD`: the two sums differ, so a swapped direction shows.
+const DYN_PARENT_BASE: i32 = 1_000;
+const DYN_CHILD_BASE: i32 = 2_000;
+/// The value every `array_of_errcodes` slot starts with: not `MPI_SUCCESS`, not a plausible code.
+const DYN_ERRCODE_SENTINEL: c_int = -12_345;
+/// A port name buffer. `MPI_MAX_PORT_NAME` is 256 in MPICH and 1024 in Open MPI and in the
+/// standard ABI (`mpi-forum/mpi-abi-stubs` `d224b2bf`, `mpi.h` L292: "MPICH: 256 - OMPI: 1024").
+const DYN_PORT_NAME_BYTES: usize = 1024;
+/// The tag of the port name message in step C; no other step of any scenario sends with it.
+const DYN_PORT_TAG: c_int = 7_101;
+/// The tag of the port number message in step D.
+const DYN_SOCKET_TAG: c_int = 7_102;
+
+/// What the children get told through the exchange (see `dyn_child_values`): 0 for
+/// `MPI_Comm_spawn`, 1 for `MPI_Comm_spawn_multiple`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DynKind {
+    Spawn,
+    Multiple,
+}
+
+impl DynKind {
+    fn children(self) -> c_int {
+        match self {
+            DynKind::Spawn => DYN_SPAWN_CHILDREN,
+            DynKind::Multiple => DYN_MULTI_COMMANDS.iter().sum(),
+        }
+    }
+    /// The command index (`MPI_APPNUM`, MPI-4.1 section 11.10.3) of the child with world rank `r`:
+    /// ranks follow the order of the commands (section 11.8.3).
+    fn appnum_of(self, r: c_int) -> c_int {
+        match self {
+            DynKind::Spawn => 0,
+            DynKind::Multiple => {
+                if r < DYN_MULTI_COMMANDS[0] {
+                    0
+                } else {
+                    1
+                }
+            }
+        }
+    }
+    /// The code of the kind and of the argument form that the parents send.
+    fn code(self, with_args: bool) -> i32 {
+        2 * (self == DynKind::Multiple) as i32 + with_args as i32
+    }
+}
+
+fn dyn_comm_size(comm: ffi::MPI_Comm) -> c_int {
+    let mut n = -1;
+    check(unsafe { ffi::MPI_Comm_size(comm, &mut n) }, "MPI_Comm_size");
+    n
+}
+
+fn dyn_comm_rank(comm: ffi::MPI_Comm) -> c_int {
+    let mut n = -1;
+    check(unsafe { ffi::MPI_Comm_rank(comm, &mut n) }, "MPI_Comm_rank");
+    n
+}
+
+fn dyn_remote_size(comm: ffi::MPI_Comm) -> c_int {
+    let mut n = -1;
+    check(
+        unsafe { ffi::MPI_Comm_remote_size(comm, &mut n) },
+        "MPI_Comm_remote_size",
+    );
+    n
+}
+
+fn dyn_is_inter(comm: ffi::MPI_Comm) -> bool {
+    let mut flag = -1;
+    check(
+        unsafe { ffi::MPI_Comm_test_inter(comm, &mut flag) },
+        "MPI_Comm_test_inter",
+    );
+    flag != 0
+}
+
+/// `MPI_Allreduce` over an inter-communicator: each group receives the reduction of the values of
+/// the **other** group (MPI-4.1 section 6.9.2).
+fn dyn_inter_allreduce(inter: ffi::MPI_Comm, send: &[i32], op: ffi::MPI_Op) -> Vec<i32> {
+    let mut recv = vec![i32::MIN; send.len()];
+    check(
+        unsafe {
+            ffi::MPI_Allreduce(
+                send.as_ptr().cast(),
+                recv.as_mut_ptr().cast(),
+                send.len() as c_int,
+                ffi::RSMPI_INT32_T(),
+                op,
+                inter,
+            )
+        },
+        "MPI_Allreduce over the inter-communicator",
+    );
+    recv
+}
+
+/// `MPI_Comm_disconnect`, then the handle is `MPI_COMM_NULL` (MPI-4.1 section 11.10.4).
+fn dyn_disconnect(inter: &mut ffi::MPI_Comm, what: &str) {
+    check(unsafe { ffi::MPI_Comm_disconnect(inter) }, what);
+    assert_eq!(
+        *inter,
+        ffi::RSMPI_COMM_NULL(),
+        "{what}: the handle is MPI_COMM_NULL"
+    );
+}
+
+/// The two values of a rank-tagged exchange over an inter-communicator: the number of processes of
+/// the sender's group (a plain count) and the sum of their tags. The receiver adds the same over
+/// the other group, so a wrong group, a wrong order or a missing process changes it.
+fn dyn_group_tag_sum(base: i32, n: i32) -> i32 {
+    n * base + n * (n - 1) / 2
+}
+
+fn dyn_exe() -> CString {
+    CString::new(
+        std::env::current_exe()
+            .expect("the path of the test binary")
+            .to_str()
+            .expect("the path of the test binary is UTF-8"),
+    )
+    .expect("the path of the test binary has no NUL")
+}
+
+/// The parents' side of a spawn, after `MPI_Comm_spawn` or `MPI_Comm_spawn_multiple` returned the
+/// inter-communicator `inter` on every rank of `comm`: the sizes, the exchange with the children,
+/// their report, and the disconnect.
+fn dyn_parent_exchange(
+    comm: &SimpleCommunicator,
+    inter: &mut ffi::MPI_Comm,
+    kind: DynKind,
+    with_args: bool,
+    what: &str,
+) {
+    assert_ne!(
+        *inter,
+        ffi::RSMPI_COMM_NULL(),
+        "{what}: the call wrote an inter-communicator"
+    );
+    assert!(dyn_is_inter(*inter), "{what}: an inter-communicator");
+    assert_eq!(
+        dyn_comm_size(*inter),
+        comm.size(),
+        "{what}: the local group is the spawning communicator"
+    );
+    let children = kind.children();
+    assert_eq!(
+        dyn_remote_size(*inter),
+        children,
+        "{what}: the remote size is the number of children"
+    );
+    // [count, tag, kind and argument form, size of the children's world]; the children send
+    // [count, tag, whether they got an argument, their MPI_APPNUM].
+    let got = dyn_inter_allreduce(
+        *inter,
+        &[
+            1,
+            DYN_PARENT_BASE + comm.rank(),
+            kind.code(with_args),
+            children,
+        ],
+        ffi::RSMPI_SUM(),
+    );
+    let appnums: i32 = (0..children).map(|r| kind.appnum_of(r)).sum();
+    assert_eq!(
+        got,
+        [
+            children,
+            dyn_group_tag_sum(DYN_CHILD_BASE, children),
+            children * with_args as i32,
+            appnums
+        ],
+        "{what}: the children's values (count, tags, arguments seen, MPI_APPNUM)"
+    );
+    let failed = dyn_inter_allreduce(*inter, &[0], ffi::RSMPI_MAX());
+    assert_eq!(failed, [0], "{what}: no child reports a failed check");
+    dyn_disconnect(inter, &format!("{what}: MPI_Comm_disconnect"));
+}
+
+/// A. `MPI_Comm_spawn` of `DYN_SPAWN_CHILDREN` children of this binary, collective over `comm`
+/// with root 0 (MPI-4.1 section 11.8.2). With `with_args` the `argv` carries the step tag and the
+/// error codes start at a sentinel, and every one of them is `MPI_SUCCESS` at the root afterwards;
+/// without, `MPI_ARGV_NULL` and `MPI_ERRCODES_IGNORE`, and the children see no argument.
+fn dyn_step_spawn(comm: &SimpleCommunicator, with_args: bool) {
+    let what = if with_args {
+        "A: MPI_Comm_spawn"
+    } else {
+        "A: MPI_Comm_spawn with MPI_ARGV_NULL and MPI_ERRCODES_IGNORE"
+    };
+    let exe = dyn_exe();
+    let tag = CString::new(format!("{DYN_ARG_PREFIX}spawn")).unwrap();
+    let mut argv: [*mut c_char; 2] = [tag.as_ptr() as *mut c_char, ptr::null_mut()];
+    let mut errcodes = vec![DYN_ERRCODE_SENTINEL; DYN_SPAWN_CHILDREN as usize];
+    let mut inter = ffi::RSMPI_COMM_NULL();
+    let rc = unsafe {
+        ffi::MPI_Comm_spawn(
+            exe.as_ptr(),
+            if with_args {
+                argv.as_mut_ptr()
+            } else {
+                ffi::RSMPI_ARGV_NULL()
+            },
+            DYN_SPAWN_CHILDREN,
+            ffi::RSMPI_INFO_NULL(),
+            0,
+            comm.as_raw(),
+            &mut inter,
+            if with_args {
+                errcodes.as_mut_ptr()
+            } else {
+                ffi::RSMPI_ERRCODES_IGNORE()
+            },
+        )
+    };
+    check(rc, what);
+    if with_args && comm.rank() == 0 {
+        assert_eq!(
+            errcodes,
+            [ffi::RSMPI_SUCCESS(); DYN_SPAWN_CHILDREN as usize],
+            "{what}: every error code is MPI_SUCCESS"
+        );
+    }
+    dyn_parent_exchange(comm, &mut inter, DynKind::Spawn, with_args, what);
+}
+
+/// B. `MPI_Comm_spawn_multiple` with two commands of 2 and 1 processes (MPI-4.1 section 11.8.3).
+/// With `with_args` each command has its own `argv` (a distinct tag) and `array_of_info` is
+/// `[MPI_INFO_NULL, an info with a key no library interprets]`, so that the array holds a handle
+/// that has to be converted; without, `MPI_ARGVS_NULL` and `MPI_ERRCODES_IGNORE`. The children
+/// check their `MPI_APPNUM` against their command.
+fn dyn_step_spawn_multiple(comm: &SimpleCommunicator, with_args: bool) {
+    let what = if with_args {
+        "B: MPI_Comm_spawn_multiple"
+    } else {
+        "B: MPI_Comm_spawn_multiple with MPI_ARGVS_NULL and MPI_ERRCODES_IGNORE"
+    };
+    let exe = dyn_exe();
+    let mut commands: [*mut c_char; 2] = [exe.as_ptr() as *mut c_char; 2];
+    let tags = [0, 1].map(|i| CString::new(format!("{DYN_ARG_PREFIX}multi{i}")).unwrap());
+    let mut argv0: [*mut c_char; 2] = [tags[0].as_ptr() as *mut c_char, ptr::null_mut()];
+    let mut argv1: [*mut c_char; 2] = [tags[1].as_ptr() as *mut c_char, ptr::null_mut()];
+    let mut argvs: [*mut *mut c_char; 2] = [argv0.as_mut_ptr(), argv1.as_mut_ptr()];
+    let (key, value) = (
+        CString::new("rsmpi_rt_scenario_key").unwrap(),
+        CString::new("1").unwrap(),
+    );
+    let mut created = ffi::RSMPI_INFO_NULL();
+    check(
+        unsafe { ffi::MPI_Info_create(&mut created) },
+        "MPI_Info_create",
+    );
+    check(
+        unsafe { ffi::MPI_Info_set(created, key.as_ptr(), value.as_ptr()) },
+        "MPI_Info_set",
+    );
+    let infos = [ffi::RSMPI_INFO_NULL(), created];
+    let mut errcodes = vec![DYN_ERRCODE_SENTINEL; DynKind::Multiple.children() as usize];
+    let mut inter = ffi::RSMPI_COMM_NULL();
+    let rc = unsafe {
+        ffi::MPI_Comm_spawn_multiple(
+            2,
+            commands.as_mut_ptr(),
+            if with_args {
+                argvs.as_mut_ptr()
+            } else {
+                ffi::RSMPI_ARGVS_NULL()
+            },
+            DYN_MULTI_COMMANDS.as_ptr(),
+            infos.as_ptr(),
+            0,
+            comm.as_raw(),
+            &mut inter,
+            if with_args {
+                errcodes.as_mut_ptr()
+            } else {
+                ffi::RSMPI_ERRCODES_IGNORE()
+            },
+        )
+    };
+    // The info was only an argument: free it before any check can leave this function.
+    check(unsafe { ffi::MPI_Info_free(&mut created) }, "MPI_Info_free");
+    assert_eq!(
+        created,
+        ffi::RSMPI_INFO_NULL(),
+        "MPI_Info_free leaves MPI_INFO_NULL"
+    );
+    check(rc, what);
+    if with_args && comm.rank() == 0 {
+        assert_eq!(
+            errcodes,
+            [ffi::RSMPI_SUCCESS(); 3],
+            "{what}: every error code is MPI_SUCCESS"
+        );
+    }
+    dyn_parent_exchange(comm, &mut inter, DynKind::Multiple, with_args, what);
+}
+
+/// C. `MPI_Open_port`, `MPI_Comm_accept`, `MPI_Comm_connect` and `MPI_Close_port` between the two
+/// halves of `comm` (MPI-4.1 section 11.9). World rank 0 opens the port and sends the name to the
+/// root of the other half, over `comm`; each half calls its collective with root 0.
+fn dyn_step_accept_connect(comm: &SimpleCommunicator) {
+    let (rank, size) = (comm.rank(), comm.size());
+    let first_half = size / 2;
+    let in_first = rank < first_half;
+    let mut half = ffi::RSMPI_COMM_NULL();
+    check(
+        unsafe {
+            ffi::MPI_Comm_split(comm.as_raw(), if in_first { 0 } else { 1 }, rank, &mut half)
+        },
+        "MPI_Comm_split into two halves",
+    );
+    assert_ne!(half, ffi::RSMPI_COMM_NULL(), "C: the half communicator");
+    let my_size = dyn_comm_size(half);
+    let other_size = if in_first {
+        size - first_half
+    } else {
+        first_half
+    };
+    assert_eq!(
+        my_size,
+        if in_first {
+            first_half
+        } else {
+            size - first_half
+        },
+        "C: the size of my half"
+    );
+
+    let mut port = vec![0 as c_char; DYN_PORT_NAME_BYTES];
+    if rank == 0 {
+        check(
+            unsafe { ffi::MPI_Open_port(ffi::RSMPI_INFO_NULL(), port.as_mut_ptr()) },
+            "MPI_Open_port",
+        );
+        assert_ne!(port[0], 0, "C: MPI_Open_port wrote a port name");
+        assert!(
+            port.contains(&0),
+            "C: the port name is NUL-terminated within the buffer"
+        );
+        // The root of the second half is the only other process that reads the name.
+        check(
+            unsafe {
+                ffi::MPI_Send(
+                    port.as_ptr().cast(),
+                    DYN_PORT_NAME_BYTES as c_int,
+                    ffi::RSMPI_CHAR(),
+                    first_half,
+                    DYN_PORT_TAG,
+                    comm.as_raw(),
+                )
+            },
+            "MPI_Send of the port name",
+        );
+    } else if rank == first_half {
+        check(
+            unsafe {
+                ffi::MPI_Recv(
+                    port.as_mut_ptr().cast(),
+                    DYN_PORT_NAME_BYTES as c_int,
+                    ffi::RSMPI_CHAR(),
+                    0,
+                    DYN_PORT_TAG,
+                    comm.as_raw(),
+                    ffi::RSMPI_STATUS_IGNORE(),
+                )
+            },
+            "MPI_Recv of the port name",
+        );
+    }
+
+    let mut inter = ffi::RSMPI_COMM_NULL();
+    if in_first {
+        check(
+            unsafe {
+                ffi::MPI_Comm_accept(port.as_ptr(), ffi::RSMPI_INFO_NULL(), 0, half, &mut inter)
+            },
+            "MPI_Comm_accept",
+        );
+    } else {
+        check(
+            unsafe {
+                ffi::MPI_Comm_connect(port.as_ptr(), ffi::RSMPI_INFO_NULL(), 0, half, &mut inter)
+            },
+            "MPI_Comm_connect",
+        );
+    }
+    assert_ne!(
+        inter,
+        ffi::RSMPI_COMM_NULL(),
+        "C: accept/connect wrote an inter-communicator"
+    );
+    assert!(dyn_is_inter(inter), "C: an inter-communicator");
+    assert_eq!(
+        dyn_comm_size(inter),
+        my_size,
+        "C: the local group is my half"
+    );
+    assert_eq!(
+        dyn_remote_size(inter),
+        other_size,
+        "C: the remote group is the other half"
+    );
+    // Each side sends [count, 1000 + 1000 * side + world rank]: the sum of the other half's.
+    let side_base = |first: bool| 1_000 * (1 + first as i32);
+    let my_value = side_base(in_first) + rank;
+    let got = dyn_inter_allreduce(inter, &[1, my_value], ffi::RSMPI_SUM());
+    let other_ranks = if in_first {
+        first_half..size
+    } else {
+        0..first_half
+    };
+    assert_eq!(
+        got,
+        [
+            other_size,
+            other_ranks.map(|r| side_base(!in_first) + r).sum::<i32>()
+        ],
+        "C: the other half's count and rank-tagged values"
+    );
+    dyn_disconnect(&mut inter, "C: MPI_Comm_disconnect");
+    if rank == 0 {
+        check(
+            unsafe { ffi::MPI_Close_port(port.as_ptr()) },
+            "MPI_Close_port",
+        );
+    }
+    check(unsafe { ffi::MPI_Comm_free(&mut half) }, "MPI_Comm_free");
+    assert_eq!(
+        half,
+        ffi::RSMPI_COMM_NULL(),
+        "C: MPI_Comm_free leaves MPI_COMM_NULL"
+    );
+}
+
+/// D. `MPI_Comm_join` over a connected TCP socket pair on `127.0.0.1` between ranks 0 and 1 of
+/// `comm` (MPI-4.1 section 11.10.5). Rank 0 listens on an ephemeral port and sends the number to
+/// rank 1 over `comm`; rank 1 connects. Every other rank takes no part in this step and goes on to
+/// the barrier that ends the scenario (it is not a skipped check: the two processes are the whole
+/// step).
+fn dyn_step_join(comm: &SimpleCommunicator) {
+    use std::{
+        net::{TcpListener, TcpStream},
+        os::fd::AsRawFd,
+    };
+    let rank = comm.rank();
+    if rank > 1 {
+        return;
+    }
+    let stream = if rank == 0 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("D: bind a loopback listener");
+        let port = listener
+            .local_addr()
+            .expect("D: the listener's address")
+            .port() as i32;
+        check(
+            unsafe {
+                ffi::MPI_Send(
+                    (&port as *const i32).cast(),
+                    1,
+                    ffi::RSMPI_INT32_T(),
+                    1,
+                    DYN_SOCKET_TAG,
+                    comm.as_raw(),
+                )
+            },
+            "MPI_Send of the port number",
+        );
+        let (stream, _) = listener.accept().expect("D: accept the connection");
+        stream
+    } else {
+        let mut port = -1i32;
+        check(
+            unsafe {
+                ffi::MPI_Recv(
+                    (&mut port as *mut i32).cast(),
+                    1,
+                    ffi::RSMPI_INT32_T(),
+                    0,
+                    DYN_SOCKET_TAG,
+                    comm.as_raw(),
+                    ffi::RSMPI_STATUS_IGNORE(),
+                )
+            },
+            "MPI_Recv of the port number",
+        );
+        TcpStream::connect(("127.0.0.1", u16::try_from(port).expect("D: a port number")))
+            .expect("D: connect to rank 0")
+    };
+    let mut inter = ffi::RSMPI_COMM_NULL();
+    let rc = unsafe { ffi::MPI_Comm_join(stream.as_raw_fd(), &mut inter) };
+    check(rc, "MPI_Comm_join");
+    assert_ne!(
+        inter,
+        ffi::RSMPI_COMM_NULL(),
+        "D: MPI_Comm_join wrote an inter-communicator"
+    );
+    assert!(dyn_is_inter(inter), "D: an inter-communicator");
+    assert_eq!(
+        dyn_comm_size(inter),
+        1,
+        "D: the local group is this process"
+    );
+    assert_eq!(
+        dyn_remote_size(inter),
+        1,
+        "D: the remote group is the other process"
+    );
+    let got = dyn_inter_allreduce(inter, &[1, 500 + rank], ffi::RSMPI_SUM());
+    assert_eq!(got, [1, 500 + (1 - rank)], "D: the other process's value");
+    dyn_disconnect(&mut inter, "D: MPI_Comm_disconnect");
+    // `stream` (and the listener of rank 0) close on every path out of this function.
+    drop(stream);
+}
+
+/// The reason a leg gives for leaving a part of `dynamic_processes` out, from the environment
+/// variable `name` (empty or unset: nothing is left out). The variables are set explicitly in
+/// `.github/workflows/native.yml` (and `ci/run-native-scenarios.sh` for step B), never derived
+/// here, and `ci/run-native-scenarios.sh` requires exactly the line printed below on every rank
+/// when one is set, and the `ok` lines of the children when it is not.
+fn dyn_left_out(name: &str) -> Option<String> {
+    match std::env::var(name) {
+        Ok(reason) if !reason.trim().is_empty() => Some(reason),
+        _ => None,
+    }
+}
+
+/// `dynamic_processes`: A `MPI_Comm_spawn` (with and without the sentinels), B
+/// `MPI_Comm_spawn_multiple` (with and without the sentinels), C `MPI_Open_port`, accept and
+/// connect between two halves of the ranks, D `MPI_Comm_join` between ranks 0 and 1. Needs 2 to
+/// 100 ranks.
+///
+/// A leg can leave the whole scenario (`RSMPI_NATIVE_NO_DYNAMIC_PROCESSES`), step C
+/// (`RSMPI_NATIVE_NO_OPEN_PORT`) or step B (`RSMPI_NATIVE_NO_SPAWN_MULTIPLE`) out because its
+/// library or launcher cannot do it; each of them says why in the variable, and every rank prints
+/// one line that names it (`rank r: dynamic_processes: ... left out on this leg: <reason>`),
+/// which the runner checks. The line does not say `NOT EXERCISED`: a leg that leaves something
+/// out has to say so on purpose, and a leg without the variable cannot.
+fn dynamic_processes(comm: &SimpleCommunicator) {
+    let rank = comm.rank();
+    if let Some(reason) = dyn_left_out("RSMPI_NATIVE_NO_DYNAMIC_PROCESSES") {
+        println!("rank {rank}: dynamic_processes: left out on this leg: {reason}");
+        return;
+    }
+    let size = comm.size();
+    assert!(
+        (2..=100).contains(&size),
+        "dynamic_processes: 2 to 100 ranks (two halves, rank-tagged values)"
+    );
+    dyn_step_spawn(comm, true);
+    dyn_step_spawn(comm, false);
+    if let Some(reason) = dyn_left_out("RSMPI_NATIVE_NO_SPAWN_MULTIPLE") {
+        println!(
+            "rank {rank}: dynamic_processes: step B (MPI_Comm_spawn_multiple) left out on this leg: {reason}"
+        );
+    } else {
+        dyn_step_spawn_multiple(comm, true);
+        dyn_step_spawn_multiple(comm, false);
+    }
+    if let Some(reason) = dyn_left_out("RSMPI_NATIVE_NO_OPEN_PORT") {
+        println!(
+            "rank {rank}: dynamic_processes: step C (MPI_Open_port, accept, connect) left out on this leg: {reason}"
+        );
+    } else {
+        dyn_step_accept_connect(comm);
+    }
+    dyn_step_join(comm);
+}
+
+/// Whether the arguments are those of a spawned child: the first one carries a step tag, or is
+/// empty (no scenario has an empty name; a child that got one has a wrong `MPI_ARGV_NULL` and
+/// reports it from `dyn_child_main`). A child is recognised after `MPI_Init_thread`, by
+/// `MPI_Comm_get_parent`; this only keeps its arguments from being read as scenario names.
+fn dyn_child_args() -> Option<()> {
+    std::env::args()
+        .nth(1)
+        .filter(|a| a.is_empty() || a.starts_with(DYN_ARG_PREFIX))
+        .map(|_| ())
+}
+
+/// The main of a spawned child (MPI is initialised, `parent` is the inter-communicator of
+/// `MPI_Comm_get_parent`). It checks what the standard promises of a child, exchanges rank-tagged
+/// values with the parents, reports its own failures to them (so a failed check fails the
+/// parents' step as well), prints `child <label> rank <r>: ok`, disconnects from the parents and
+/// finalizes. A failed check prints its reason and ends the child with status 1, after the
+/// exchange (the parents must not be left waiting in it).
+fn dyn_child_main(parent: ffi::MPI_Comm, args: &[String]) -> bool {
+    let world = ffi::RSMPI_COMM_WORLD();
+    let (rank, size) = (dyn_comm_rank(world), dyn_comm_size(world));
+    let mut failures: Vec<String> = Vec::new();
+    macro_rules! expect {
+        ($ok:expr, $($msg:tt)*) => {
+            if !($ok) {
+                failures.push(format!($($msg)*));
+            }
+        };
+    }
+    expect!(
+        dyn_is_inter(parent),
+        "the parent communicator is an inter-communicator"
+    );
+    let parents = dyn_remote_size(parent);
+
+    // MPI_APPNUM (section 11.10.3): the attribute of MPI_COMM_WORLD is a pointer to an int.
+    let (mut value, mut flag): (*mut c_int, c_int) = (ptr::null_mut(), 0);
+    check(
+        unsafe {
+            ffi::MPI_Comm_get_attr(
+                world,
+                ffi::RSMPI_APPNUM(),
+                (&mut value as *mut *mut c_int).cast(),
+                &mut flag,
+            )
+        },
+        "MPI_Comm_get_attr(MPI_APPNUM)",
+    );
+    expect!(
+        flag != 0 && !value.is_null(),
+        "MPI_APPNUM is set on a spawned process"
+    );
+    let appnum = if flag != 0 && !value.is_null() {
+        unsafe { *value }
+    } else {
+        -1
+    };
+
+    let with_args = !args.is_empty();
+    let sent = dyn_inter_allreduce(
+        parent,
+        &[1, DYN_CHILD_BASE + rank, with_args as i32, appnum],
+        ffi::RSMPI_SUM(),
+    );
+    // The parents sent [1, tag, kind and argument form, size of the children's world].
+    let n = sent[0];
+    expect!(
+        n == parents && n > 0,
+        "{n} parents sent a value, the remote size is {parents}"
+    );
+    let n = n.max(1);
+    expect!(
+        sent[1] == dyn_group_tag_sum(DYN_PARENT_BASE, n),
+        "the parents' tags sum to {}",
+        sent[1]
+    );
+    expect!(
+        sent[2] % n == 0 && sent[3] % n == 0,
+        "the parents agree on {:?}",
+        &sent[2..]
+    );
+    let code = sent[2] / n;
+    let (kind, parent_sent_args) = if code / 2 == 1 {
+        (DynKind::Multiple, code % 2 == 1)
+    } else {
+        (DynKind::Spawn, code % 2 == 1)
+    };
+    expect!(
+        sent[3] / n == size && kind.children() == size,
+        "the world of the children has {size} processes, the parents expected {}",
+        sent[3] / n
+    );
+    expect!(
+        appnum == kind.appnum_of(rank),
+        "MPI_APPNUM is {appnum}, the command of world rank {rank} is {}",
+        kind.appnum_of(rank)
+    );
+    expect!(
+        with_args == parent_sent_args,
+        "arguments seen: {with_args}, the parents passed {parent_sent_args}"
+    );
+    let label = if with_args {
+        let expected_tag = match kind {
+            DynKind::Spawn => "spawn".to_string(),
+            DynKind::Multiple => format!("multi{}", kind.appnum_of(rank)),
+        };
+        expect!(
+            args == [format!("{DYN_ARG_PREFIX}{expected_tag}")],
+            "the arguments are {args:?}, expected the tag {expected_tag}"
+        );
+        expected_tag
+    } else {
+        match kind {
+            DynKind::Spawn => "spawn-noargv".to_string(),
+            DynKind::Multiple => "multi-noargv".to_string(),
+        }
+    };
+
+    let failed = !failures.is_empty();
+    let from_parents = dyn_inter_allreduce(parent, &[failed as i32], ffi::RSMPI_MAX());
+    expect!(from_parents == [0], "the parents report a failed check");
+    let failed = !failures.is_empty();
+    for reason in &failures {
+        println!("child {label} rank {rank}: FAILED: {reason}");
+    }
+    let mut parent = parent;
+    dyn_disconnect(&mut parent, "child: MPI_Comm_disconnect");
+    if !failed {
+        println!("child {label} rank {rank}: ok");
+    }
+    let _ = std::io::stdout().flush();
+    !failed
 }
 
 /// `size_of` of C `long double`: 16 bytes on x86-64 and on AArch64 Linux, 8 on Apple silicon

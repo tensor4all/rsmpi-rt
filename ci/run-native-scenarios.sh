@@ -37,6 +37,18 @@ export PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe
 
 MPIEXEC="${MPIEXEC:-mpiexec}"
 
+# The Open MPI major version, the declarations of what a leg cannot do for dynamic processes
+# (RSMPI_NATIVE_NO_DYNAMIC_PROCESSES, RSMPI_NATIVE_NO_OPEN_PORT, checked there against the leg they
+# were written for) and the one rule for `MPI_Comm_spawn_multiple` on Open MPI 5.x. Step B of the
+# scenario `dynamic_processes` is left out exactly where that rule says so, never by a variable
+# that the caller sets: an inherited one is cleared first.
+. "$(dirname "$0")/examples-common.sh"
+unset RSMPI_NATIVE_NO_SPAWN_MULTIPLE
+if [ -z "${RSMPI_NATIVE_NO_DYNAMIC_PROCESSES:-}" ] && spawn_multiple_reason >/dev/null; then
+  RSMPI_NATIVE_NO_SPAWN_MULTIPLE=$(spawn_multiple_reason)
+  export RSMPI_NATIVE_NO_SPAWN_MULTIPLE
+fi
+
 cargo test -p mpi-native-sys
 
 # A test binary's path comes from cargo's JSON messages: the `executable` field of the
@@ -195,6 +207,69 @@ check_not_exercised() {
   esac
 }
 
+# The scenario `dynamic_processes` of one main run, on that run's own log. Its `ok` line is printed
+# by every rank whether or not a part was left out, so what was left out is checked here:
+#   - the declared leave-outs (RSMPI_NATIVE_NO_DYNAMIC_PROCESSES for all of it, RSMPI_NATIVE_NO_SPAWN_MULTIPLE
+#     for step B, RSMPI_NATIVE_NO_OPEN_PORT for step C) each need exactly one stated line per rank,
+#     with the reason of the variable, and the lines of a part that is not left out must not appear;
+#   - everything that is not left out needs the `ok` line of every child process, with its exact count
+#     (2 spawned by `MPI_Comm_spawn` with arguments and 2 without, 2 + 1 of the two commands of
+#     `MPI_Comm_spawn_multiple` and 3 without arguments), and no child may report a failure.
+# A child that fails or never starts therefore fails the run here as well as in the parents' step.
+# Usage: check_dynamic_processes <log> <ranks>
+count_rank_lines() {
+  # The number of lines `rank <r>: <text>` of the log, the text matched whole.
+  sed -n 's/^rank [0-9][0-9]*: //p' "$1" | grep -acxF -- "$2" || true
+}
+count_child_lines() {
+  grep -acE "^child $1 rank [0-9]+: ok\$" "$2" || true
+}
+require_count() {
+  # Usage: require_count <what> <found> <expected>
+  if [ "$2" -ne "$3" ]; then
+    echo "dynamic_processes: $1: found $2, expected $3" >&2
+    exit 1
+  fi
+}
+check_dynamic_processes() {
+  dp_log=$1
+  dp_n=$2
+  require_count "'dynamic_processes: ok' lines" "$(count_rank_lines "${dp_log}" "dynamic_processes: ok")" "${dp_n}"
+  require_count "child failure lines" "$(grep -acE '^child .*FAILED' "${dp_log}" || true)" 0
+  if [ -n "${RSMPI_NATIVE_NO_DYNAMIC_PROCESSES:-}" ]; then
+    require_count "'left out' lines of the whole scenario" \
+      "$(count_rank_lines "${dp_log}" "dynamic_processes: left out on this leg: ${RSMPI_NATIVE_NO_DYNAMIC_PROCESSES}")" "${dp_n}"
+    require_count "child lines (the scenario is left out)" "$(grep -ac '^child ' "${dp_log}" || true)" 0
+    echo "dynamic_processes (-n ${dp_n}): left out on this leg: ${RSMPI_NATIVE_NO_DYNAMIC_PROCESSES}"
+    return 0
+  fi
+  require_count "'left out' lines of the whole scenario" \
+    "$(count_rank_lines "${dp_log}" "dynamic_processes: left out on this leg: ")" 0
+  require_count "child lines 'spawn'" "$(count_child_lines spawn "${dp_log}")" 2
+  require_count "child lines 'spawn-noargv'" "$(count_child_lines spawn-noargv "${dp_log}")" 2
+  b_line="dynamic_processes: step B (MPI_Comm_spawn_multiple) left out on this leg: ${RSMPI_NATIVE_NO_SPAWN_MULTIPLE:-}"
+  if [ -n "${RSMPI_NATIVE_NO_SPAWN_MULTIPLE:-}" ]; then
+    require_count "'step B left out' lines" "$(count_rank_lines "${dp_log}" "${b_line}")" "${dp_n}"
+    for tag in multi0 multi1 multi-noargv; do
+      require_count "child lines '${tag}' (step B is left out)" "$(count_child_lines "${tag}" "${dp_log}")" 0
+    done
+  else
+    require_count "'step B left out' lines" \
+      "$(sed -n 's/^rank [0-9][0-9]*: //p' "${dp_log}" | grep -ac '^dynamic_processes: step B ' || true)" 0
+    require_count "child lines 'multi0'" "$(count_child_lines multi0 "${dp_log}")" 2
+    require_count "child lines 'multi1'" "$(count_child_lines multi1 "${dp_log}")" 1
+    require_count "child lines 'multi-noargv'" "$(count_child_lines multi-noargv "${dp_log}")" 3
+  fi
+  c_line="dynamic_processes: step C (MPI_Open_port, accept, connect) left out on this leg: ${RSMPI_NATIVE_NO_OPEN_PORT:-}"
+  if [ -n "${RSMPI_NATIVE_NO_OPEN_PORT:-}" ]; then
+    require_count "'step C left out' lines" "$(count_rank_lines "${dp_log}" "${c_line}")" "${dp_n}"
+  else
+    require_count "'step C left out' lines" \
+      "$(sed -n 's/^rank [0-9][0-9]*: //p' "${dp_log}" | grep -ac '^dynamic_processes: step C ' || true)" 0
+  fi
+  echo "dynamic_processes (-n ${dp_n}): every part ran or is stated as left out; children's ok lines as required"
+}
+
 TIMEOUT=$(command -v timeout || command -v gtimeout || true)
 if [ -z "${TIMEOUT}" ]; then
   echo "neither timeout nor gtimeout found" >&2
@@ -305,6 +380,7 @@ for n in 2 4; do
         exit 1
       fi
     done
+    check_dynamic_processes "${log}" "${n}"
     grep -a '^mpix_query: ' "${log}" | sort | uniq -c
   fi
 done

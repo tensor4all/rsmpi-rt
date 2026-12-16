@@ -3,7 +3,7 @@
 //! accessors of the table's rows are generated with it (`const_table!` in `consts.rs`) and
 //! re-exported here; this file holds the two aliases and the hand-written accessors.
 
-use std::os::raw::c_int;
+use std::os::raw::{c_char, c_int};
 
 use crate::{loader::loaded_for, types::*};
 
@@ -94,6 +94,56 @@ pub fn RSMPI_BOTTOM() -> *mut std::ffi::c_void {
 /// See [`RSMPI_BOTTOM`].
 pub fn RSMPI_BOTTOM_fn() -> *mut std::ffi::c_void {
     std::ptr::null_mut::<std::ffi::c_void>()
+}
+
+/// `MPI_ARGV_NULL`: the empty argument list of `MPI_Comm_spawn` (MPI-4.1 section 11.8.2: "In C this
+/// constant is the same as NULL"), a null pointer in every family, so no library is needed and
+/// the thunk passes it through. The header lines, one per family (read separately, nothing copied
+/// between them):
+/// - MPICH `v4.3.2`, `src/include/mpi.h.in` L552: `#define MPI_ARGV_NULL (char **)0` (`v5.0.2`
+///   L558 agrees);
+/// - Open MPI `v5.0.10`, `ompi/include/mpi.h.in` L558: `((char **) 0)` (`v4.1.6` L530 agrees);
+/// - the standard ABI, `mpi-forum/mpi-abi-stubs` `d224b2bf`, `mpi.h` L277: `((char**)0)`.
+///
+/// Hand-written like [`RSMPI_BOTTOM`]: a pointer accessor with no per-family value to read; it is
+/// `Backing::Rust`.
+pub fn RSMPI_ARGV_NULL() -> *mut *mut c_char {
+    std::ptr::null_mut()
+}
+/// See [`RSMPI_ARGV_NULL`].
+pub fn RSMPI_ARGV_NULL_fn() -> *mut *mut c_char {
+    std::ptr::null_mut()
+}
+
+/// `MPI_ARGVS_NULL`: no arguments for any command of `MPI_Comm_spawn_multiple` (MPI-4.1 section
+/// 11.8.3: "likely to be `(char ***)0` in C"), a null pointer in every family. The header lines:
+/// - MPICH `v4.3.2`, `src/include/mpi.h.in` L553: `#define MPI_ARGVS_NULL (char ***)0` (`v5.0.2`
+///   L559 agrees);
+/// - Open MPI `v5.0.10`, `ompi/include/mpi.h.in` L559: `((char ***) 0)` (`v4.1.6` L531 agrees);
+/// - the standard ABI, `mpi-forum/mpi-abi-stubs` `d224b2bf`, `mpi.h` L278: `((char***)0)`.
+pub fn RSMPI_ARGVS_NULL() -> *mut *mut *mut c_char {
+    std::ptr::null_mut()
+}
+/// See [`RSMPI_ARGVS_NULL`].
+pub fn RSMPI_ARGVS_NULL_fn() -> *mut *mut *mut c_char {
+    std::ptr::null_mut()
+}
+
+/// `MPI_ERRCODES_IGNORE`: "an application may pass `MPI_ERRCODES_IGNORE` if it is not interested
+/// in the error codes" (MPI-4.1 section 11.8.2), a null pointer in every family. The header lines:
+/// - MPICH `v4.3.2`, `src/include/mpi.h.in` L548: `#define MPI_ERRCODES_IGNORE (int *)0` (`v5.0.2`
+///   L554 agrees);
+/// - Open MPI `v5.0.10`, `ompi/include/mpi.h.in` L560: `((int *) 0)` (`v4.1.6` L532 agrees);
+/// - the standard ABI, `mpi-forum/mpi-abi-stubs` `d224b2bf`, `mpi.h` L279: `((int*)0)`.
+///
+/// Unlike the status sentinels, the thunks substitute nothing for it: the neutral value and the
+/// family's value are the same null.
+pub fn RSMPI_ERRCODES_IGNORE() -> *mut c_int {
+    std::ptr::null_mut()
+}
+/// See [`RSMPI_ERRCODES_IGNORE`].
+pub fn RSMPI_ERRCODES_IGNORE_fn() -> *mut c_int {
+    std::ptr::null_mut()
 }
 
 /// `MPI_IN_PLACE`: the identified family's own value (`(void *) -1` in MPICH, `1` in Open MPI

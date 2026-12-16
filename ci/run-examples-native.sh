@@ -39,14 +39,12 @@ EXPECTED_COUNT=61
 
 # The examples that cannot pass yet: `<example> <the one stub it reaches first>`, the same on every
 # leg. spawn_multiple is skipped (not run) where skip_reason says so, and then counts as skipped.
-# Areas: user-defined operations (callbacks): MPI_Op_create; attributes: MPI_Comm_create_keyval;
-# dynamic processes: MPI_Comm_spawn, MPI_Comm_spawn_multiple.
+# Areas: user-defined operations (callbacks): MPI_Op_create; attributes: MPI_Comm_create_keyval.
+# The dynamic-process examples `spawn` and `spawn_multiple` are carried and must pass.
 EXPECTED_STUBS="
 attributes MPI_Comm_create_keyval
 immediate_reduce MPI_Op_create
 reduce MPI_Op_create
-spawn MPI_Comm_spawn
-spawn_multiple MPI_Comm_spawn_multiple
 "
 
 log_dir=$(mktemp -d)
