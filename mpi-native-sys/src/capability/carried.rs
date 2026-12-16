@@ -7,6 +7,22 @@ use super::Backing;
 
 /// Every carried `ffi` name, sorted, with what it needs at run time.
 pub static CARRIED: &[(&str, Backing)] = &[
+    (
+        "MPIX_Query_cuda_support",
+        Backing::Symbol("MPIX_Query_cuda_support"),
+    ),
+    (
+        "MPIX_Query_hip_support",
+        Backing::Symbol("MPIX_Query_hip_support"),
+    ),
+    (
+        "MPIX_Query_rocm_support",
+        Backing::Symbol("MPIX_Query_rocm_support"),
+    ),
+    (
+        "MPIX_Query_ze_support",
+        Backing::Symbol("MPIX_Query_ze_support"),
+    ),
     ("MPI_Abort", Backing::Symbol("MPI_Abort")),
     ("MPI_Accumulate", Backing::Symbol("MPI_Accumulate")),
     (
@@ -910,6 +926,7 @@ pub static CARRIED: &[(&str, Backing)] = &[
     ("RSMPI_FILE_NULL", Backing::Constant),
     ("RSMPI_FILE_NULL_fn", Backing::Constant),
     ("RSMPI_FLOAT", Backing::Constant),
+    ("RSMPI_FLOAT_COMPLEX_fn", Backing::Constant),
     ("RSMPI_FLOAT_INT", Backing::Constant),
     ("RSMPI_FLOAT_INT_fn", Backing::Constant),
     ("RSMPI_FLOAT_fn", Backing::Constant),
@@ -1111,10 +1128,6 @@ pub static CARRIED: &[(&str, Backing)] = &[
 
 /// Every `ffi` name that is a panic stub, sorted.
 pub static STUBS: &[&str] = &[
-    "MPIX_Query_cuda_support",
-    "MPIX_Query_hip_support",
-    "MPIX_Query_rocm_support",
-    "MPIX_Query_ze_support",
     "MPI_Comm_accept",
     "MPI_Comm_c2f",
     "MPI_Comm_connect",
@@ -1192,7 +1205,6 @@ pub static STUBS: &[&str] = &[
     "RSMPI_DUP_FN_fn",
     "RSMPI_ERRCODES_IGNORE",
     "RSMPI_ERRCODES_IGNORE_fn",
-    "RSMPI_FLOAT_COMPLEX_fn",
     "RSMPI_F_STATUSES_IGNORE",
     "RSMPI_F_STATUSES_IGNORE_fn",
     "RSMPI_F_STATUS_IGNORE",

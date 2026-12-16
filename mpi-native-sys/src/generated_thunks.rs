@@ -21,6 +21,10 @@
 // has its own kinds: `f` (by value) and `fp` (`MPI_File *`, written or updated by the library),
 // and only the names in `FILE_NAMES` of `classify_stubs.py` are emitted.
 
+thunk!(MPIX_Query_cuda_support() -> c_int);
+thunk!(MPIX_Query_hip_support() -> c_int);
+thunk!(MPIX_Query_rocm_support() -> c_int);
+thunk!(MPIX_Query_ze_support() -> c_int);
 thunk!(MPI_Accumulate(v origin_addr: *const c_void, v origin_count: c_int, h origin_datatype, v target_rank: c_int, v target_disp: MPI_Aint, v target_count: c_int, h target_datatype, h op, h win) -> c_int);
 thunk!(MPI_Add_error_class(v errorclass: *mut c_int) -> c_int);
 thunk!(MPI_Add_error_code(v errorclass: c_int, v errorcode: *mut c_int) -> c_int);

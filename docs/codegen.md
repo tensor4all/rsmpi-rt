@@ -153,8 +153,8 @@ completed by then), and under `MPI_IN_PLACE` passes the narrowed `recvtypes` in 
 is ignored. The scenario `w_collectives` runs both.
 Names stay stubs when they take callbacks, handle arrays, `MPI_Status` out-pointers that are not in
 `STATUS_OUT`, single-handle out-pointers that are not in the `OUT_HANDLE_KINDS` table, `MPI_Fint` or an `MPI_File` that is not in
-`FILE_NAMES`, or are `MPIX_*` extensions (a missing
-symbol must stay a typed stub). Integer constants (`MPI_PROC_NULL`, `MPI_ERR_*`, `MPI_MODE_*`,
+`FILE_NAMES`, or are `MPIX_*` extensions outside `MPIX_QUERY` (the four `MPIX_Query_*` names of that table are carried
+as thunks: a missing symbol raises `NotExported` at the call, so the stub is not needed to keep that behaviour). Integer constants (`MPI_PROC_NULL`, `MPI_ERR_*`, `MPI_MODE_*`,
 `MPI_COMBINER_*`, ...) pass through untranslated, because the `RSMPI_*` accessors already return
 the identified family's values; callers must take them from those accessors. Several accessors
 the generated thunks need (`MPI_LOCK_*`, `MPI_COMBINER_*`, `MPI_ROOT`, ...) are still stubs, so those calls panic at
@@ -184,7 +184,9 @@ literal, or a shared text from `sources!`; `every_const_row_cites_all_three_fami
 generates the field, the three arms of `Consts::for_family`, the accessors and the test list `CONST_ROWS`. The position of the
 row sets the order of the fields and of the Open MPI `addr` calls, and the loader reports the first missing symbol in that order. A row whose accessor is hand-written (a
 pointer sentinel of another type) or that has none is `[explicit]`: the field and the values come from the table, the
-accessor stays in `constants.rs`. An accessor that reads another row's field is a `constant!` line in `constants.rs`.
+accessor stays in `constants.rs`. An accessor that reads another row's field is a `constant!` line in `constants.rs`; a name that is on the `ffi` surface
+in one spelling only (`RSMPI_FLOAT_COMPLEX_fn`, which `mpi-sys` defines as `MPI_C_FLOAT_COMPLEX`) is a hand-written
+accessor there, listed in `CONSTANT_FNS` of `gen/classify_stubs.py`.
 Then rerun `gen_stubs.py` (below) so that the stubs, `coverage.md` and `carried.rs` follow, and add the test that
 reaches the new accessor.
 

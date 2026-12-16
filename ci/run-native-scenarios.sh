@@ -201,7 +201,9 @@ if [ -z "${TIMEOUT}" ]; then
   exit 1
 fi
 
-binary=$(find_binary native_collectives)
+# `complex` is on for this binary: the scenario `complex32_round_trip` exists only with it, and
+# the loop below requires its `ok` line from every rank.
+binary=$(find_binary_features=mpi-native-sys-backend,complex find_binary native_collectives)
 echo "scenario binary: ${binary}"
 echo "launcher: ${MPIEXEC}; MPI_NATIVE_LIB=${MPI_NATIVE_LIB:-<unset>}; RSMPI_NATIVE_EXPECT_FAMILY=${RSMPI_NATIVE_EXPECT_FAMILY:-<unset>}"
 
@@ -213,6 +215,57 @@ abort_log=$(mktemp)
 notexp_log=$(mktemp)
 vg_log=$(mktemp)
 trap 'rm -f "${log}" "${preinit_log}" "${abort_log}" "${notexp_log}" "${vg_log}"; [ -z "${marker_dir:-}" ] || rm -rf "${marker_dir}"; [ -z "${patched_dir:-}" ] || rm -rf "${patched_dir}"; [ -z "${vg_dir:-}" ] || rm -rf "${vg_dir}"' EXIT
+# The expected export set of the four `MPIX_Query_*` extensions, for the scenario `mpix_query`
+# (RSMPI_NATIVE_EXPECT_MPIX, a space-separated list that may be empty). It comes from
+# `nm -D --defined-only` on the library the scenarios load, not from the loader's `dlsym`, so the
+# scenario compares two independent answers. The library path is the one a short first run
+# reports (`MPI library: <path> (<family>), N ranks`, the form `ci/check-native-symbols.sh` reads).
+# Fails closed: a record that cannot be parsed, an `nm` that fails or prints nothing, ends the
+# script. The one skip is the standalone run on a host without MPI (no family expected, the
+# binary's skip marker), where the main runs skip too and the variable stays unset.
+mpix_names="MPIX_Query_cuda_support MPIX_Query_hip_support MPIX_Query_rocm_support MPIX_Query_ze_support"
+discover_log=$(mktemp)
+discover_rc=0
+"${TIMEOUT}" 120 "${MPIEXEC}" -n 2 "${binary}" all_gather >"${discover_log}" 2>&1 || discover_rc=$?
+cat "${discover_log}"
+if [ "${discover_rc}" -ne 0 ]; then
+  echo "the library discovery run failed (status ${discover_rc})" >&2
+  rm -f "${discover_log}"
+  exit "${discover_rc}"
+fi
+discovered=$(sed -n 's/.*MPI library: \(.*\) ([a-z-]*), [0-9]* ranks.*/\1/p' "${discover_log}" | head -n 1)
+if [ -z "${discovered}" ] && [ -z "${RSMPI_NATIVE_EXPECT_FAMILY:-}" ] &&
+  grep -aqxF "$(read_marker tests/native_collectives.rs)" "${discover_log}"; then
+  echo "no MPI library found; RSMPI_NATIVE_EXPECT_MPIX stays unset"
+elif [ -z "${discovered}" ]; then
+  echo "no 'MPI library: <path> (<family>), N ranks' record in the discovery run" >&2
+  rm -f "${discover_log}"
+  exit 1
+else
+  nm_out=$(mktemp)
+  nm -D --defined-only "${discovered}" >"${nm_out}" || {
+    echo "nm -D --defined-only failed on ${discovered}" >&2
+    rm -f "${discover_log}" "${nm_out}"
+    exit 1
+  }
+  nm_exports=$(awk '{print $NF}' "${nm_out}" | sed 's/@.*//' | sort -u)
+  rm -f "${nm_out}"
+  if [ -z "${nm_exports}" ]; then
+    echo "nm -D --defined-only printed no symbol of ${discovered}" >&2
+    rm -f "${discover_log}"
+    exit 1
+  fi
+  mpix_expected=
+  for name in ${mpix_names}; do
+    if printf '%s\n' "${nm_exports}" | grep -qxF "${name}"; then
+      mpix_expected="${mpix_expected} ${name}"
+    fi
+  done
+  export RSMPI_NATIVE_EXPECT_MPIX="${mpix_expected# }"
+  echo "nm: ${discovered} defines: ${RSMPI_NATIVE_EXPECT_MPIX:-<none of the four MPIX_Query_* names>}"
+fi
+rm -f "${discover_log}"
+
 # The skip decision, made once from the first main run and shared by every later run and stage:
 # no MPI library at all (the scenario binary printed its skip marker, no `MPI library:` record,
 # and no family is expected). The later stages skip on it and never decide on their own, so a
@@ -241,6 +294,19 @@ for n in 2 4; do
   fi
   check_record "${log}" "${n}" "native_collectives" 0
   check_not_exercised "${log}" "native_collectives (-n ${n})"
+  # Every rank reports `ok` for the two scenarios whose presence depends on the build or on the
+  # environment (`mpix_query` needs the nm-derived set, `complex32_round_trip` the `complex`
+  # feature): a leg that dropped either fails here instead of passing without it.
+  if [ "${no_mpi_library}" -eq 0 ]; then
+    for scenario in mpix_query complex32_round_trip; do
+      found_ok=$(grep -acE "^rank [0-9]+: ${scenario}: ok\$" "${log}" || true)
+      if [ "${found_ok}" -ne "${n}" ]; then
+        echo "native_collectives (-n ${n}): expected ${n} '${scenario}: ok' lines, found ${found_ok}" >&2
+        exit 1
+      fi
+    done
+    grep -a '^mpix_query: ' "${log}" | sort | uniq -c
+  fi
 done
 echo "native scenarios passed on 2 and 4 ranks"
 

@@ -49,8 +49,18 @@ RUST_ONLY = {"MPI_Aint_add", "MPI_Aint_diff", "RSMPI_SUCCESS", "RSMPI_SUCCESS_fn
 # Forwards to another carried function.
 VIA = {"RSMPI_Wtime": "MPI_Wtime", "RSMPI_Wtick": "MPI_Wtick"}
 # RSMPI_* accessors of the loaded family's table (pointer sentinels).
-CONSTANT_FNS = {"RSMPI_IN_PLACE", "RSMPI_IN_PLACE_fn", "RSMPI_UNWEIGHTED", "RSMPI_UNWEIGHTED_fn",
+CONSTANT_FNS = {"RSMPI_FLOAT_COMPLEX_fn", "RSMPI_IN_PLACE","RSMPI_IN_PLACE_fn", "RSMPI_UNWEIGHTED", "RSMPI_UNWEIGHTED_fn",
                 "RSMPI_WEIGHTS_EMPTY", "RSMPI_WEIGHTS_EMPTY_fn"}
+
+# The `MPIX_Query_*` extensions (no arguments, `int` result). A library need not export them:
+# a thunk whose symbol is missing raises `UnsupportedMpiCall` with `NotExported` at the call, so
+# carrying them keeps the missing-symbol behaviour. name -> the scenario that reaches it.
+MPIX_QUERY = {
+    "MPIX_Query_cuda_support": "mpix_query",
+    "MPIX_Query_hip_support": "mpix_query",
+    "MPIX_Query_rocm_support": "mpix_query",
+    "MPIX_Query_ze_support": "mpix_query",
+}
 
 HANDLES = {"MPI_Comm", "MPI_Datatype", "MPI_Errhandler", "MPI_File", "MPI_Group", "MPI_Info",
            "MPI_Message", "MPI_Op", "MPI_Request", "MPI_Win"}
@@ -412,8 +422,8 @@ def analyze(name, kind, argstr, ret):
         return "constant", "RSMPI_* accessor, not a libmpi call", flags, {}
     if name in REFUSE:
         return "refuse-candidate", REFUSE[name], flags, {}
-    if name.startswith("MPIX_"):
-        return "other", "MPIX extension, not exported by every library (a missing symbol must stay an UnsupportedMpiCall stub)", flags, {}
+    if name.startswith("MPIX_") and name not in MPIX_QUERY:
+        return "other", "MPIX extension, not exported by every library; opens with an entry in `MPIX_QUERY` and a test", flags, {}
     if (any(re.search(r"\bMPI_File\b", t) for _, t in args) or name == "MPI_File_delete") and name not in FILE_NAMES:
         return "other", file_reason(name), flags, {}
     reasons = {}
@@ -545,6 +555,8 @@ def render_coverage(surface):
             r += "; allowlisted: " + ", ".join(f"`{n}` is `{k}`" for n, k in OUT_HANDLE_KINDS[name].items())
             if name in STATUS_OUT:
                 r += f", scenario `{STATUS_OUT[name]}`"
+        elif gen == "generated" and name in MPIX_QUERY:
+            r += f"; allowlisted: MPIX extension, a missing symbol raises `NotExported`, scenario `{MPIX_QUERY[name]}`"
         elif gen == "generated" and name in STATUS_OUT:
             r += f"; allowlisted: scenario `{STATUS_OUT[name]}`"
         elif gen == "generated" and name in STATUS_RAW:
