@@ -80,8 +80,8 @@ and neighbourhood collectives, communicator/group/info/topology queries, attribu
 synchronization, and more; see `mpi-native-sys/gen/coverage.md`). The predefined C, C++ and
 Fortran datatypes (including the `MPI_MAXLOC`/`MPI_MINLOC` pair types) and the reduction ops
 `MPI_MIN`, `MPI_MAX`, `MPI_SUM`, `MPI_PROD`, `MPI_LAND`, `MPI_LOR`, `MPI_LXOR`, `MPI_BAND`,
-`MPI_BOR`, `MPI_BXOR`, `MPI_MAXLOC` and `MPI_MINLOC` are carried; `RSMPI_REPLACE`,
-`RSMPI_NO_OP` (one-sided accumulate) and `RSMPI_OP_NULL` stay stubs. The Fortran datatypes are
+`MPI_BOR`, `MPI_BXOR`, `MPI_MAXLOC` and `MPI_MINLOC` are carried, and so are `RSMPI_REPLACE` and
+`RSMPI_NO_OP` (the ops of one-sided accumulates only); `RSMPI_OP_NULL` stays a stub. The Fortran datatypes are
 returned as the family defines them and are checked against an MPI library built with Fortran
 support. Reductions on the `long double` types (`SUM` on the real and the two complex types,
 `MAXLOC`/`MINLOC` on `MPI_LONG_DOUBLE_INT`) are exercised on Linux/x86-64, with the x87 bytes encoded by
@@ -165,8 +165,14 @@ that were already generated and are now reached by the scenario are `MPI_Put`, `
 `_Compare_and_swap`, `MPI_Win_fence`, `_post`, `_start`, `_complete`, `_wait`, `_test`, `_lock`, `_unlock`, `_lock_all`,
 `_unlock_all`, `_flush`, `_flush_all`, `_flush_local`, `_flush_local_all`, `_get_attr` and `_set_errhandler`. The `MODE_*` values rest on the
 cited headers and on the library accepting them (the standard lets an implementation ignore an assertion), and the standard ABI family
-has no CI lane: its values are cited only. The shared-memory and dynamic windows, the request-based calls and `RSMPI_REPLACE`/`RSMPI_NO_OP`
-are not carried yet, and neither are the callbacks and the Fortran conversions of windows. Integer constants
+has no CI lane: its values are cited only.
+The shared-memory and dynamic windows, the request-based calls and the two accumulate ops are carried too (scenario `rma_windows_more`):
+`MPI_Win_allocate_shared` and `MPI_Win_create_dynamic` (`ho` out-handles), `MPI_Rput`, `_Rget`, `_Raccumulate` and `_Rget_accumulate`
+(the request is the one `ho` out-handle), `RSMPI_WIN_FLAVOR_SHARED`, `_FLAVOR_DYNAMIC`, `RSMPI_REPLACE` and `RSMPI_NO_OP`; the generated
+`MPI_Win_shared_query`, `_attach`, `_detach`, `_sync` and `MPI_Get_accumulate` are reached by it. A load of another rank's segment of a
+shared-memory window is only as defined as the synchronisation around it (`MPI_Win_lock_all`, store, `MPI_Win_sync`, barrier,
+`MPI_Win_sync`, load, in the unified memory model that every CI leg reports). Of the window surface only the callbacks and the
+Fortran conversions are not carried. Integer constants
 pass through untranslated, so take them from the `RSMPI_*` accessors; several (`MPI_COMBINER_F90_*`, ...) are still stubs;
 the error classes (`MPI_ERR_*`), the attribute keys and the type classes are carried. Every other name in `ffi` is a stub that panics with an `UnsupportedMpiCall` payload and
 increments `mpi_native_sys::stub_hits()`. `ci/run-native-scenarios.sh` runs the scenarios under

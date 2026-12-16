@@ -234,9 +234,6 @@ mod tests {
     fn stubs_panic_with_a_typed_payload_and_are_counted() {
         let cases = stub_cases! {
             // Neighbours of `MPI_Allreduce`.
-            // The ops of one-sided accumulate stay stubs (windows are not carried).
-            "REPLACE_fn" => RSMPI_REPLACE_fn(),
-            "NO_OP_fn" => RSMPI_NO_OP_fn(),
             // Neighbours of `MPI_Wait` and `MPI_Test`: the Fortran request conversions stay stubs.
             "Request_c2f" => MPI_Request_c2f(0),
             // No case for `MPI_Alltoallv` or the `w` forms (blocking and nonblocking): all are

@@ -91,7 +91,7 @@ REFUSE = {
 # The `handle-out` names the generator opens, name by name, together with the test that exercises
 # each (tests/native_collectives.rs: the scenarios `out_handles`, `dist_graph_weights`, `requests`,
 # `mpi_io`, `comm_constructors`, `request_lifecycle`, `mpi_io_nonblocking`, `persistent_requests`,
-# `intercomm`, `derived_datatypes` and `mpi_io_shared`). The signature cannot say whether a `*mut MPI_Xxx` is only written (`ho`)
+# `intercomm`, `derived_datatypes`, `mpi_io_shared`, `rma_windows` and `rma_windows_more`). The signature cannot say whether a `*mut MPI_Xxx` is only written (`ho`)
 # or passed in and written back (`hio`), so each out-pointer parameter is listed with its kind. A
 # name is opened only when every `*mut` single-handle parameter is in this table and every other
 # parameter is mechanical. All other `handle-out` names stay stubs. Add a name here together with
@@ -148,6 +148,17 @@ OUT_HANDLE_KINDS = {
     "MPI_Win_get_group": {"group": "ho"},
     "MPI_Win_get_info": {"info_used": "ho"},
     "MPI_Win_get_errhandler": {"errhandler": "ho"},
+    # Shared-memory and dynamic windows (scenario `rma_windows_more`, steps G and H): each only
+    # writes its new window (MPI-4.1 sections 12.2.3 and 12.2.4). The `baseptr` of
+    # `MPI_Win_allocate_shared` is a plain `void *` out like the one of `MPI_Win_allocate`.
+    "MPI_Win_allocate_shared": {"win": "ho"},
+    "MPI_Win_create_dynamic": {"win": "ho"},
+    # Request-based one-sided calls (step I, section 12.3.5): the request is the only out-handle,
+    # written only when the call succeeded, like the other request producers below.
+    "MPI_Rput": {"request": "ho"},
+    "MPI_Rget": {"request": "ho"},
+    "MPI_Raccumulate": {"request": "ho"},
+    "MPI_Rget_accumulate": {"request": "ho"},
     # Request producers (scenarios `requests` and `nonblocking_collectives`). The request is the
     # only out-handle, written only when the call succeeded: on failure no request exists.
     # `MPI_Wait` and `MPI_Test` take the request in and out and are hand-written (`functions.rs`).

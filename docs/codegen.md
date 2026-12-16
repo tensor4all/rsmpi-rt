@@ -107,8 +107,19 @@ the address of the caller's pointer, passed through as it is. The generated call
 `_FLAVOR_CREATE` and `_FLAVOR_ALLOCATE`, the models `_SEPARATE` and `_UNIFIED`, the five `RSMPI_MODE_NO*` assertions and
 `RSMPI_LOCK_EXCLUSIVE` and `_SHARED`) are rows of `consts.rs` with the header lines of each family cited
 (`sources!(rma_windows)`). The families number the assertions and the models differently, and Open MPI numbers the keys
-by enumerator. The window callbacks, the Fortran conversions and
-the shared-memory and dynamic windows are not part of this set.
+by enumerator.
+
+The rest of the window surface that needs no decision (scenario `rma_windows_more`) is again `OUT_HANDLE_KINDS` entries and rows.
+`MPI_Win_allocate_shared` and `MPI_Win_create_dynamic` are `ho` (each only writes the new window, MPI-4.1 sections 12.2.3 and
+12.2.4; the `baseptr` of the first is a plain `void *` like the one of `MPI_Win_allocate`), and the four request-based calls
+`MPI_Rput`, `MPI_Rget`, `MPI_Raccumulate` and `MPI_Rget_accumulate` have the request as their one `ho` out-handle, written only
+when the call succeeded, as for the other request producers (section 12.3.5). `MPI_Win_shared_query`, `_attach`, `_detach`,
+`_sync` and `MPI_Get_accumulate` were already thunks. The four constants `RSMPI_WIN_FLAVOR_SHARED`, `_FLAVOR_DYNAMIC`
+(`sources!(rma_windows)`), `RSMPI_REPLACE` and `RSMPI_NO_OP` (`sources!(rma_ops)`; `MPI_Op` handles like `MPI_SUM`, a literal in MPICH
+and in the standard ABI, the address of `ompi_mpi_op_replace` and `ompi_mpi_op_no_op` in Open MPI) are rows of `consts.rs`.
+With these, the windows are complete except the decision groups: the callbacks (`MPI_Win_create_errhandler`,
+`MPI_Win_create_keyval`, `RSMPI_WIN_DUP_FN`, `RSMPI_WIN_NULL_COPY_FN`, `RSMPI_WIN_NULL_DELETE_FN`) and the Fortran
+conversions (`MPI_Win_c2f`, `MPI_Win_f2c`).
 
 The integer-count datatype constructors (scenario `derived_datatypes`) are generated entries of `OUT_HANDLE_KINDS`:
 `MPI_Type_contiguous`, `MPI_Type_vector`, `MPI_Type_indexed`, `MPI_Type_create_indexed_block` and `MPI_Type_dup` are `ho`
