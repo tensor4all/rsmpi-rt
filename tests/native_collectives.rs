@@ -120,6 +120,7 @@ const SCENARIOS: &[(&str, Scenario)] = &[
     ("mpi_io", mpi_io),
     ("mpi_io_nonblocking", mpi_io_nonblocking),
     ("mpi_io_split", mpi_io_split),
+    ("mpi_io_shared", mpi_io_shared),
     (
         "all_reduce_arithmetic_and_bit_ops",
         all_reduce_arithmetic_and_bit_ops,
@@ -4655,6 +4656,731 @@ fn mpi_io_split(comm: &SimpleCommunicator) {
         assert!(!shared.exists(), "MPI_File_delete removed the file");
     }
     comm.barrier();
+}
+
+/// Opens the file of one step of `mpi_io_shared` over the scenario's communicator, under a name
+/// of its own (one file per step, removed by a guard that `guards` keeps until the scenario
+/// ends). With `int_view` the view counts `MPI_INT` elements (displacement 0, etype and filetype
+/// `MPI_INT`), else the file keeps its default byte view.
+fn shared_step_open(
+    comm: &SimpleCommunicator,
+    guards: &mut Vec<RemoveOnDrop>,
+    step: &str,
+    amode: c_int,
+    int_view: bool,
+) -> (PathBuf, ffi::MPI_File) {
+    let path = shared_temp_path(comm, &format!("rsmpi-native-iosh-{step}"));
+    guards.push(RemoveOnDrop(path.clone()));
+    let (rc, fh) = file_open(comm.as_raw(), &path, amode);
+    check(rc, "MPI_File_open");
+    assert_ne!(fh, ffi::RSMPI_FILE_NULL(), "File_open wrote a handle");
+    if int_view {
+        let int = ffi::RSMPI_INT();
+        let native = b"native\0";
+        check(
+            unsafe {
+                ffi::MPI_File_set_view(
+                    fh,
+                    0,
+                    int,
+                    int,
+                    native.as_ptr().cast(),
+                    ffi::RSMPI_INFO_NULL(),
+                )
+            },
+            "MPI_File_set_view (ints)",
+        );
+    }
+    (path, fh)
+}
+
+/// Closes the file of a step and has rank 0 delete it, then synchronises.
+fn shared_step_close(comm: &SimpleCommunicator, fh: &mut ffi::MPI_File, path: &Path) {
+    // No rank may still be reading the shared pointer when another one closes the file (see
+    // `file_seek_shared`).
+    comm.barrier();
+    file_close(fh);
+    comm.barrier();
+    if comm.rank() == 0 {
+        let name = c_path(path);
+        check(
+            unsafe { ffi::MPI_File_delete(name.as_ptr(), ffi::RSMPI_INFO_NULL()) },
+            "MPI_File_delete",
+        );
+        assert!(!path.exists(), "MPI_File_delete removed the file");
+    }
+    comm.barrier();
+}
+
+/// Sync, barrier, sync (MPI-4.1 section 14.6.1): makes the writes of every rank visible to the others.
+fn shared_publish(comm: &SimpleCommunicator, fh: ffi::MPI_File) {
+    check(unsafe { ffi::MPI_File_sync(fh) }, "MPI_File_sync (before)");
+    comm.barrier();
+    check(unsafe { ffi::MPI_File_sync(fh) }, "MPI_File_sync (after)");
+}
+
+fn file_position_shared(fh: ffi::MPI_File) -> ffi::MPI_Offset {
+    let mut pos: ffi::MPI_Offset = -1;
+    check(
+        unsafe { ffi::MPI_File_get_position_shared(fh, &mut pos) },
+        "MPI_File_get_position_shared",
+    );
+    pos
+}
+
+/// `MPI_File_seek_shared` with a barrier on each side. The call is collective but need not
+/// synchronise (MPI-4.1 section 14.4.4 orders the shared-pointer operations only as if they were
+/// serialized): ROMIO's `seek_sh.c` (MPICH `v4.3.2`) broadcasts the arguments, has rank 0 set the
+/// pointer (L80, L145) and only then enters a barrier (L160), and Open MPI's `sharedfp/sm`
+/// (`sharedfp_sm_seek.c`, `v5.0.10`) lets rank 0 set it (L55) before its barrier (L138). Rank 0 can
+/// therefore move the pointer while another rank has yet to read it with
+/// `MPI_File_get_position_shared`, so every rank must be past its position checks (the first
+/// barrier) before the seek, and past the seek (the second) before it uses the pointer. The same
+/// holds for any other call that moves the shared pointer: see `shared_step_close` and the
+/// barriers after the position checks of the steps.
+fn file_seek_shared(
+    comm: &SimpleCommunicator,
+    fh: ffi::MPI_File,
+    offset: ffi::MPI_Offset,
+    whence: c_int,
+) {
+    comm.barrier();
+    check(
+        unsafe { ffi::MPI_File_seek_shared(fh, offset, whence) },
+        "MPI_File_seek_shared",
+    );
+    comm.barrier();
+}
+
+/// The first `n` `MPI_INT` elements of the file, read with `MPI_File_read_at` (the view counts ints).
+fn file_image(fh: ffi::MPI_File, n: usize) -> Vec<i32> {
+    let mut image = vec![-1i32; n];
+    let mut status = preset_status();
+    check(
+        unsafe {
+            ffi::MPI_File_read_at(
+                fh,
+                0,
+                image.as_mut_ptr().cast(),
+                n as c_int,
+                ffi::RSMPI_INT(),
+                &mut status,
+            )
+        },
+        "MPI_File_read_at (the whole file)",
+    );
+    assert_eq!(
+        counts(&status, ffi::RSMPI_INT()),
+        (n as c_int, n as c_int),
+        "MPI_File_read_at counts"
+    );
+    image
+}
+
+/// `image` must be the blocks of the ranks laid end to end in some order: a block is `lens[r]`
+/// elements `value(r, j)`, each rank appears exactly once and the blocks tile `image`. The order
+/// is never asserted (the serialization of noncollective shared pointer calls is not
+/// deterministic, MPI-4.1 section 14.4.4). Returns the start of every rank's block.
+fn check_block_tiling(
+    image: &[i32],
+    lens: &[usize],
+    value: &dyn Fn(i32, usize) -> i32,
+) -> Vec<usize> {
+    let mut start: Vec<Option<usize>> = vec![None; lens.len()];
+    let mut at = 0;
+    while at < image.len() {
+        let owner = (0..lens.len() as i32)
+            .find(|r| image[at] == value(*r, 0))
+            .unwrap_or_else(|| panic!("element {at} ({}) opens no rank's block", image[at]));
+        let r = owner as usize;
+        assert!(start[r].is_none(), "rank {r}'s block appears twice");
+        assert!(
+            at + lens[r] <= image.len(),
+            "rank {r}'s block runs past the file"
+        );
+        for j in 0..lens[r] {
+            assert_eq!(
+                image[at + j],
+                value(owner, j),
+                "rank {r}'s block is contiguous (element {j} at {at})"
+            );
+        }
+        start[r] = Some(at);
+        at += lens[r];
+    }
+    start
+        .into_iter()
+        .enumerate()
+        .map(|(r, s)| s.unwrap_or_else(|| panic!("rank {r}'s block is missing")))
+        .collect()
+}
+
+/// The shared file pointer and the ordered MPI-IO calls: `MPI_File_read_shared`,
+/// `_write_shared`, `_seek_shared`, `_get_position_shared`, `_iread_shared`, `_iwrite_shared`,
+/// `_read_ordered`, `_write_ordered` and the split forms `_read_ordered_begin`/`_end` and
+/// `_write_ordered_begin`/`_end`, and the constants `RSMPI_MODE_WRONLY`, `_UNIQUE_OPEN`,
+/// `_SEQUENTIAL` and `RSMPI_DISPLACEMENT_CURRENT`. Every step has a file of its own, opened over
+/// the scenario's communicator with a view of `MPI_INT` elements (step G: the default byte view
+/// first), and every rank `r` owns `r + 1` elements (the lengths differ, so a block's place
+/// depends on the lower ranks); element `j` of rank `r` is `value(r, j)`, which differs for
+/// every rank and index.
+///
+/// A. Shared against individual pointer: rank 0 writes with `MPI_File_write_shared`, then on
+///    every rank `get_position_shared` is the count and the individual `MPI_File_get_position` is
+///    still 0 (MPI-4.1 section 14.4.4: the shared pointer is separate from the individual ones).
+/// B. Every rank writes its block with `write_shared`. The standard serializes the calls in an
+///    order that is not deterministic (section 14.4.4), so nothing is asserted about the order:
+///    rank 0 reads the file and checks that each rank's block appears once, whole, and that the
+///    blocks tile the file; the pointer is the total.
+/// C. `seek_shared` with `SEEK_SET`, `SEEK_CUR` and `SEEK_END` (the same arguments on every rank,
+///    the expected position computed in `i64`), each followed by a `read_shared` on rank 0 only.
+/// D. `write_ordered` (section 14.4.4: the blocks in rank order): the exact layout of the file,
+///    the pointer after, then `seek_shared(0)` and `read_ordered` with the same lengths, which
+///    gives each rank its own block.
+/// E. The same with `write_ordered_begin`/`_end` and `read_ordered_begin`/`_end`; the buffers are
+///    not touched between a begin and its end (section 14.4.5).
+/// F. `iwrite_shared` and `iread_shared`, each completed with `MPI_Wait`: one writer (as A), then
+///    every rank writes (as B), then every rank reads its own number of elements from the
+///    rewound pointer; the reads' places are not asserted, only that they tile the file.
+/// G. A file opened with `MODE_SEQUENTIAL` (section 14.2.1: erroneous with `MODE_RDWR`, so write
+///    only, then read only): `write_ordered`, `MPI_File_set_view` with `MPI_DISPLACEMENT_CURRENT`
+///    (section 14.3: the displacement becomes the position of the shared pointer, which
+///    `MPI_File_get_view` reports in bytes), a second `write_ordered`, and `read_ordered` of both
+///    after a reopen. `seek_shared` and `get_position_shared` are erroneous on such a file and are
+///    not called on it.
+/// H. `MODE_UNIQUE_OPEN`: the amode is read back. This is all MPI shows: the mode is a promise
+///    of the user that no other open of the file exists, and the standard defines no effect
+///    (section 14.2.1).
+///
+/// Nothing is asserted about the individual pointer after a shared call (only in A, where the
+/// standard separates them), about when a nonblocking write becomes visible before the
+/// sync-barrier-sync, or about `MPI_SOURCE`, `MPI_TAG` and `MPI_ERROR` of the statuses. No error
+/// handler is changed.
+fn mpi_io_shared(comm: &SimpleCommunicator) {
+    let rank = comm.rank();
+    let size = comm.size();
+    assert!(
+        size <= 100,
+        "mpi_io_shared: at most 100 ranks (the value layout)"
+    );
+    let int = ffi::RSMPI_INT();
+    let (create, rdonly, rdwr, wronly, sequential, unique_open) = (
+        ffi::RSMPI_MODE_CREATE(),
+        ffi::RSMPI_MODE_RDONLY(),
+        ffi::RSMPI_MODE_RDWR(),
+        ffi::RSMPI_MODE_WRONLY(),
+        ffi::RSMPI_MODE_SEQUENTIAL(),
+        ffi::RSMPI_MODE_UNIQUE_OPEN(),
+    );
+    let (set, cur, end) = (
+        ffi::RSMPI_SEEK_SET(),
+        ffi::RSMPI_SEEK_CUR(),
+        ffi::RSMPI_SEEK_END(),
+    );
+    let me = rank as usize;
+    let ranks = size as usize;
+    // Rank `r` writes `len(r)` elements: `1 + r` in most steps. `value` is the element `j` of rank
+    // `r` in round `round` (below 400_000 for at most 100 ranks and two rounds).
+    let lens: Vec<usize> = (0..ranks).map(|r| r + 1).collect();
+    let total: usize = lens.iter().sum();
+    let value =
+        |round: i32, r: i32, j: usize| -> i32 { 100_000 * round + 1000 * (r + 1) + j as i32 };
+    let block = |round: i32, r: usize, len: usize| -> Vec<i32> {
+        (0..len).map(|j| value(round, r as i32, j)).collect()
+    };
+    let offset_of = |lens: &[usize], r: usize| -> usize { lens[..r].iter().sum() };
+    let unread = -1;
+    let mut guards: Vec<RemoveOnDrop> = Vec::new();
+
+    // A. Shared against individual pointer.
+    {
+        let (path, mut fh) = shared_step_open(comm, &mut guards, "a", create | rdwr, true);
+        let k = 3usize;
+        if rank == 0 {
+            let data = block(0, 0, k);
+            let mut status = preset_status();
+            check(
+                unsafe {
+                    ffi::MPI_File_write_shared(
+                        fh,
+                        data.as_ptr().cast(),
+                        k as c_int,
+                        int,
+                        &mut status,
+                    )
+                },
+                "MPI_File_write_shared",
+            );
+            assert_eq!(
+                counts(&status, int),
+                (k as c_int, k as c_int),
+                "write_shared counts"
+            );
+        }
+        shared_publish(comm, fh);
+        assert_eq!(
+            file_position_shared(fh),
+            k as ffi::MPI_Offset,
+            "A: the shared pointer after rank 0's write_shared"
+        );
+        assert_eq!(
+            file_position(fh),
+            0,
+            "A: the individual pointer is not the shared one"
+        );
+        shared_step_close(comm, &mut fh, &path);
+    }
+
+    // B. Every rank write_shared: no order asserted.
+    {
+        let (path, mut fh) = shared_step_open(comm, &mut guards, "b", create | rdwr, true);
+        let data = block(0, me, lens[me]);
+        let mut status = preset_status();
+        check(
+            unsafe {
+                ffi::MPI_File_write_shared(
+                    fh,
+                    data.as_ptr().cast(),
+                    lens[me] as c_int,
+                    int,
+                    &mut status,
+                )
+            },
+            "MPI_File_write_shared",
+        );
+        assert_eq!(
+            counts(&status, int),
+            (lens[me] as c_int, lens[me] as c_int),
+            "B: write_shared counts"
+        );
+        shared_publish(comm, fh);
+        assert_eq!(
+            file_position_shared(fh),
+            total as ffi::MPI_Offset,
+            "B: the shared pointer is the total"
+        );
+        if rank == 0 {
+            let image = file_image(fh, total);
+            check_block_tiling(&image, &lens, &|r, j| value(0, r, j));
+        }
+        shared_step_close(comm, &mut fh, &path);
+    }
+
+    // C. seek_shared with the three whences, and read_shared on rank 0.
+    {
+        let (path, mut fh) = shared_step_open(comm, &mut guards, "c", create | rdwr, true);
+        let n = 16usize;
+        let content = |i: usize| -> i32 { 5000 + i as i32 };
+        if rank == 0 {
+            let data: Vec<i32> = (0..n).map(content).collect();
+            let mut status = preset_status();
+            check(
+                unsafe {
+                    ffi::MPI_File_write_at(
+                        fh,
+                        0,
+                        data.as_ptr().cast(),
+                        n as c_int,
+                        int,
+                        &mut status,
+                    )
+                },
+                "MPI_File_write_at",
+            );
+        }
+        shared_publish(comm, fh);
+        let mut expected: i64 = 0;
+        for (step, (offset, whence)) in [(4i64, set), (2, cur), (-3, end)].into_iter().enumerate() {
+            expected = if whence == set {
+                offset
+            } else if whence == cur {
+                expected + offset
+            } else {
+                n as i64 + offset
+            };
+            file_seek_shared(comm, fh, offset, whence);
+            assert_eq!(
+                file_position_shared(fh),
+                expected,
+                "C: the shared pointer after seek {step}"
+            );
+            comm.barrier();
+            let take = 3usize.min(n - expected as usize);
+            if rank == 0 {
+                let mut got = vec![unread; take];
+                let mut status = preset_status();
+                check(
+                    unsafe {
+                        ffi::MPI_File_read_shared(
+                            fh,
+                            got.as_mut_ptr().cast(),
+                            take as c_int,
+                            int,
+                            &mut status,
+                        )
+                    },
+                    "MPI_File_read_shared",
+                );
+                assert_eq!(
+                    counts(&status, int),
+                    (take as c_int, take as c_int),
+                    "C: read_shared counts (seek {step})"
+                );
+                let want: Vec<i32> = (0..take).map(|j| content(expected as usize + j)).collect();
+                assert_eq!(got, want, "C: read_shared values (seek {step})");
+            }
+            comm.barrier();
+            expected += take as i64;
+            assert_eq!(
+                file_position_shared(fh),
+                expected,
+                "C: the shared pointer after read_shared {step}"
+            );
+            comm.barrier();
+        }
+        assert_eq!(expected, n as i64, "C: the last read ends at the end");
+        shared_step_close(comm, &mut fh, &path);
+    }
+
+    // D and E. Ordered, blocking (D) and split (E): the exact layout, then read back.
+    for split in [false, true] {
+        let name = if split { "E" } else { "D" };
+        let round = i32::from(split) + 1;
+        let (path, mut fh) =
+            shared_step_open(comm, &mut guards, &name.to_lowercase(), create | rdwr, true);
+        let data = block(round, me, lens[me]);
+        let count = lens[me] as c_int;
+        let mut status = preset_status();
+        if split {
+            check(
+                unsafe { ffi::MPI_File_write_ordered_begin(fh, data.as_ptr().cast(), count, int) },
+                "MPI_File_write_ordered_begin",
+            );
+            check(
+                unsafe { ffi::MPI_File_write_ordered_end(fh, data.as_ptr().cast(), &mut status) },
+                "MPI_File_write_ordered_end",
+            );
+        } else {
+            check(
+                unsafe {
+                    ffi::MPI_File_write_ordered(fh, data.as_ptr().cast(), count, int, &mut status)
+                },
+                "MPI_File_write_ordered",
+            );
+        }
+        assert_eq!(counts(&status, int), (count, count), "{name}: write counts");
+        shared_publish(comm, fh);
+        assert_eq!(
+            file_position_shared(fh),
+            total as ffi::MPI_Offset,
+            "{name}: the shared pointer after the ordered write"
+        );
+        // The layout: the blocks in rank order.
+        let layout: Vec<i32> = (0..ranks).flat_map(|r| block(round, r, lens[r])).collect();
+        let own = offset_of(&lens, me);
+        let image = file_image(fh, total);
+        assert_eq!(image, layout, "{name}: the ordered layout");
+        assert_eq!(
+            &image[own..own + lens[me]],
+            &data[..],
+            "{name}: this rank's block is at the offset the lower ranks leave"
+        );
+
+        // Read it back from the start: each rank gets its own block.
+        file_seek_shared(comm, fh, 0, set);
+        let mut got = vec![unread; lens[me]];
+        let mut status = preset_status();
+        if split {
+            check(
+                unsafe {
+                    ffi::MPI_File_read_ordered_begin(fh, got.as_mut_ptr().cast(), count, int)
+                },
+                "MPI_File_read_ordered_begin",
+            );
+            check(
+                unsafe { ffi::MPI_File_read_ordered_end(fh, got.as_mut_ptr().cast(), &mut status) },
+                "MPI_File_read_ordered_end",
+            );
+        } else {
+            check(
+                unsafe {
+                    ffi::MPI_File_read_ordered(fh, got.as_mut_ptr().cast(), count, int, &mut status)
+                },
+                "MPI_File_read_ordered",
+            );
+        }
+        assert_eq!(counts(&status, int), (count, count), "{name}: read counts");
+        assert_eq!(
+            got, data,
+            "{name}: read_ordered gives each rank its own block"
+        );
+        comm.barrier();
+        assert_eq!(
+            file_position_shared(fh),
+            total as ffi::MPI_Offset,
+            "{name}: the shared pointer after the ordered read"
+        );
+        shared_step_close(comm, &mut fh, &path);
+    }
+
+    // F. Nonblocking shared pointer calls.
+    {
+        // One writer, as A.
+        let (path, mut fh) = shared_step_open(comm, &mut guards, "f1", create | rdwr, true);
+        let k = 3usize;
+        if rank == 0 {
+            let data = block(0, 0, k);
+            let mut request = ffi::RSMPI_REQUEST_NULL();
+            check(
+                unsafe {
+                    ffi::MPI_File_iwrite_shared(
+                        fh,
+                        data.as_ptr().cast(),
+                        k as c_int,
+                        int,
+                        &mut request,
+                    )
+                },
+                "MPI_File_iwrite_shared",
+            );
+            let status = wait_io(&mut request, "MPI_Wait (iwrite_shared)");
+            assert_eq!(
+                counts(&status, int),
+                (k as c_int, k as c_int),
+                "F: iwrite_shared counts"
+            );
+        }
+        shared_publish(comm, fh);
+        assert_eq!(
+            file_position_shared(fh),
+            k as ffi::MPI_Offset,
+            "F: the shared pointer after one iwrite_shared"
+        );
+        assert_eq!(file_position(fh), 0, "F: the individual pointer stays at 0");
+        shared_step_close(comm, &mut fh, &path);
+
+        // Every rank, as B, then every rank reads.
+        let (path, mut fh) = shared_step_open(comm, &mut guards, "f2", create | rdwr, true);
+        let data = block(0, me, lens[me]);
+        let mut request = ffi::RSMPI_REQUEST_NULL();
+        check(
+            unsafe {
+                ffi::MPI_File_iwrite_shared(
+                    fh,
+                    data.as_ptr().cast(),
+                    lens[me] as c_int,
+                    int,
+                    &mut request,
+                )
+            },
+            "MPI_File_iwrite_shared",
+        );
+        let status = wait_io(&mut request, "MPI_Wait (iwrite_shared)");
+        assert_eq!(
+            counts(&status, int),
+            (lens[me] as c_int, lens[me] as c_int),
+            "F: iwrite_shared counts"
+        );
+        shared_publish(comm, fh);
+        assert_eq!(
+            file_position_shared(fh),
+            total as ffi::MPI_Offset,
+            "F: the shared pointer is the total"
+        );
+        let image = file_image(fh, total);
+        check_block_tiling(&image, &lens, &|r, j| value(0, r, j));
+
+        file_seek_shared(comm, fh, 0, set);
+        let mut got = vec![unread; lens[me]];
+        let mut request = ffi::RSMPI_REQUEST_NULL();
+        check(
+            unsafe {
+                ffi::MPI_File_iread_shared(
+                    fh,
+                    got.as_mut_ptr().cast(),
+                    lens[me] as c_int,
+                    int,
+                    &mut request,
+                )
+            },
+            "MPI_File_iread_shared",
+        );
+        let status = wait_io(&mut request, "MPI_Wait (iread_shared)");
+        assert_eq!(
+            counts(&status, int),
+            (lens[me] as c_int, lens[me] as c_int),
+            "F: iread_shared counts"
+        );
+        // Where each rank read is not defined; the reads must tile the file. Every element of the
+        // file is unique, so the first one gives the place.
+        let place = image.iter().position(|v| *v == got[0]).unwrap_or_else(|| {
+            panic!(
+                "F: iread_shared returned {} which is not in the file",
+                got[0]
+            )
+        });
+        assert_eq!(
+            &image[place..place + lens[me]],
+            &got[..],
+            "F: iread_shared returned a contiguous run of the file"
+        );
+        let mut places = vec![-1i32; ranks];
+        comm.all_gather_into(&(place as i32), &mut places[..]);
+        let mut order: Vec<usize> = (0..ranks).collect();
+        order.sort_by_key(|r| places[*r]);
+        let mut at = 0usize;
+        for r in order {
+            assert_eq!(
+                places[r] as usize, at,
+                "F: the reads tile the file (rank {r})"
+            );
+            at += lens[r];
+        }
+        assert_eq!(at, total, "F: the reads cover the file");
+        comm.barrier();
+        assert_eq!(
+            file_position_shared(fh),
+            total as ffi::MPI_Offset,
+            "F: the shared pointer after the reads"
+        );
+        shared_step_close(comm, &mut fh, &path);
+    }
+
+    // G. A sequential file: write only, then read only.
+    {
+        let lens2: Vec<usize> = (0..ranks).map(|r| ranks - r).collect();
+        let write_mode = create | wronly | sequential;
+        let (path, mut fh) = shared_step_open(comm, &mut guards, "g", write_mode, false);
+        assert_eq!(
+            file_amode(fh),
+            write_mode,
+            "G: get_amode of the sequential file"
+        );
+        let ordered_write = |fh: ffi::MPI_File, round: i32, lens: &[usize]| {
+            let data = block(round, me, lens[me]);
+            let count = lens[me] as c_int;
+            let mut status = preset_status();
+            check(
+                unsafe {
+                    ffi::MPI_File_write_ordered(fh, data.as_ptr().cast(), count, int, &mut status)
+                },
+                "MPI_File_write_ordered (sequential)",
+            );
+            assert_eq!(counts(&status, int), (count, count), "G: write counts");
+        };
+        // The default view counts bytes, so after the first write the shared pointer is
+        // `4 * total` bytes (the lengths of every rank, an `MPI_INT` being 4 bytes).
+        ordered_write(fh, 0, &lens);
+        comm.barrier();
+        let native = b"native\0";
+        check(
+            unsafe {
+                ffi::MPI_File_set_view(
+                    fh,
+                    ffi::RSMPI_DISPLACEMENT_CURRENT(),
+                    int,
+                    int,
+                    native.as_ptr().cast(),
+                    ffi::RSMPI_INFO_NULL(),
+                )
+            },
+            "MPI_File_set_view (DISPLACEMENT_CURRENT)",
+        );
+        let (mut disp, mut etype, mut filetype): (
+            ffi::MPI_Offset,
+            ffi::MPI_Datatype,
+            ffi::MPI_Datatype,
+        ) = (-1, ffi::RSMPI_DATATYPE_NULL(), ffi::RSMPI_DATATYPE_NULL());
+        let mut datarep = [1 as c_char; ffi::RSMPI_MAX_DATAREP_STRING + 1];
+        check(
+            unsafe {
+                ffi::MPI_File_get_view(
+                    fh,
+                    &mut disp,
+                    &mut etype,
+                    &mut filetype,
+                    datarep.as_mut_ptr(),
+                )
+            },
+            "MPI_File_get_view",
+        );
+        assert_eq!(
+            disp,
+            (size_of::<i32>() * total) as ffi::MPI_Offset,
+            "G: DISPLACEMENT_CURRENT sets the displacement to the shared pointer, in bytes"
+        );
+        assert_eq!((etype, filetype), (int, int), "G: the new view");
+        // The new view starts the pointers at 0, relative to the displacement.
+        ordered_write(fh, 1, &lens2);
+        file_close(&mut fh);
+        comm.barrier();
+
+        let read_mode = rdonly | sequential;
+        let (rc, mut fh) = file_open(comm.as_raw(), &path, read_mode);
+        check(rc, "MPI_File_open (sequential, read only)");
+        assert_eq!(file_amode(fh), read_mode, "G: get_amode on reopen");
+        for (round, lens) in [(0, &lens), (1, &lens2)] {
+            let count = lens[me] as c_int;
+            let mut got = vec![unread; lens[me]];
+            let mut status = preset_status();
+            check(
+                unsafe {
+                    ffi::MPI_File_read_ordered(fh, got.as_mut_ptr().cast(), count, int, &mut status)
+                },
+                "MPI_File_read_ordered (sequential)",
+            );
+            assert_eq!(counts(&status, int), (count, count), "G: read counts");
+            assert_eq!(
+                got,
+                block(round, me, lens[me]),
+                "G: read_ordered of batch {round}"
+            );
+        }
+        shared_step_close(comm, &mut fh, &path);
+    }
+
+    // H. UNIQUE_OPEN: the amode round trip is all MPI shows of it.
+    {
+        let mode = create | rdwr | unique_open;
+        let (path, mut fh) = shared_step_open(comm, &mut guards, "h", mode, false);
+        assert_eq!(file_amode(fh), mode, "H: get_amode with MODE_UNIQUE_OPEN");
+        shared_step_close(comm, &mut fh, &path);
+    }
+
+    // I. The values of the four constants in the loaded family, from the headers the rows of
+    // `consts.rs` cite. This runs last, so that a wrong row shows first as what the library does
+    // with it in the steps above. The standard-ABI family has no lane: its values are cited only.
+    {
+        let family = ffi::loader::library()
+            .expect("the MPI library of the scenario is loaded")
+            .family;
+        let (wronly_v, unique_v, sequential_v, current_v): (c_int, c_int, c_int, ffi::MPI_Offset) =
+            match family {
+                ffi::detect::Family::Mpich | ffi::detect::Family::OpenMpi => {
+                    (4, 32, 256, -54_278_278)
+                }
+                ffi::detect::Family::StandardAbi => (256, 128, 64, -1),
+            };
+        assert_eq!(wronly, wronly_v, "I: MODE_WRONLY in {}", family.name());
+        assert_eq!(
+            unique_open,
+            unique_v,
+            "I: MODE_UNIQUE_OPEN in {}",
+            family.name()
+        );
+        assert_eq!(
+            sequential,
+            sequential_v,
+            "I: MODE_SEQUENTIAL in {}",
+            family.name()
+        );
+        assert_eq!(
+            ffi::RSMPI_DISPLACEMENT_CURRENT(),
+            current_v,
+            "I: DISPLACEMENT_CURRENT in {}",
+            family.name()
+        );
+    }
 }
 
 /// `size_of` of C `long double`: 16 bytes on x86-64 and on AArch64 Linux, 8 on Apple silicon

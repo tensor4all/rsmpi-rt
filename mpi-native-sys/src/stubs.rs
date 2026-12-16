@@ -127,108 +127,6 @@ pub unsafe fn MPI_File_f2c(file: MPI_Fint) -> MPI_File {
     crate::stub("MPI_File_f2c")
 }
 
-pub unsafe fn MPI_File_get_position_shared(fh: MPI_File, offset: *mut MPI_Offset) -> c_int {
-    crate::stub("MPI_File_get_position_shared")
-}
-
-pub unsafe fn MPI_File_iread_shared(
-    fh: MPI_File,
-    buf: *mut c_void,
-    count: c_int,
-    datatype: MPI_Datatype,
-    request: *mut MPI_Request,
-) -> c_int {
-    crate::stub("MPI_File_iread_shared")
-}
-
-pub unsafe fn MPI_File_iwrite_shared(
-    fh: MPI_File,
-    buf: *const c_void,
-    count: c_int,
-    datatype: MPI_Datatype,
-    request: *mut MPI_Request,
-) -> c_int {
-    crate::stub("MPI_File_iwrite_shared")
-}
-
-pub unsafe fn MPI_File_read_ordered(
-    fh: MPI_File,
-    buf: *mut c_void,
-    count: c_int,
-    datatype: MPI_Datatype,
-    status: *mut MPI_Status,
-) -> c_int {
-    crate::stub("MPI_File_read_ordered")
-}
-
-pub unsafe fn MPI_File_read_ordered_begin(
-    fh: MPI_File,
-    buf: *mut c_void,
-    count: c_int,
-    datatype: MPI_Datatype,
-) -> c_int {
-    crate::stub("MPI_File_read_ordered_begin")
-}
-
-pub unsafe fn MPI_File_read_ordered_end(
-    fh: MPI_File,
-    buf: *mut c_void,
-    status: *mut MPI_Status,
-) -> c_int {
-    crate::stub("MPI_File_read_ordered_end")
-}
-
-pub unsafe fn MPI_File_read_shared(
-    fh: MPI_File,
-    buf: *mut c_void,
-    count: c_int,
-    datatype: MPI_Datatype,
-    status: *mut MPI_Status,
-) -> c_int {
-    crate::stub("MPI_File_read_shared")
-}
-
-pub unsafe fn MPI_File_seek_shared(fh: MPI_File, offset: MPI_Offset, whence: c_int) -> c_int {
-    crate::stub("MPI_File_seek_shared")
-}
-
-pub unsafe fn MPI_File_write_ordered(
-    fh: MPI_File,
-    buf: *const c_void,
-    count: c_int,
-    datatype: MPI_Datatype,
-    status: *mut MPI_Status,
-) -> c_int {
-    crate::stub("MPI_File_write_ordered")
-}
-
-pub unsafe fn MPI_File_write_ordered_begin(
-    fh: MPI_File,
-    buf: *const c_void,
-    count: c_int,
-    datatype: MPI_Datatype,
-) -> c_int {
-    crate::stub("MPI_File_write_ordered_begin")
-}
-
-pub unsafe fn MPI_File_write_ordered_end(
-    fh: MPI_File,
-    buf: *const c_void,
-    status: *mut MPI_Status,
-) -> c_int {
-    crate::stub("MPI_File_write_ordered_end")
-}
-
-pub unsafe fn MPI_File_write_shared(
-    fh: MPI_File,
-    buf: *const c_void,
-    count: c_int,
-    datatype: MPI_Datatype,
-    status: *mut MPI_Status,
-) -> c_int {
-    crate::stub("MPI_File_write_shared")
-}
-
 pub unsafe fn MPI_Grequest_start(
     query_fn: MPI_Grequest_query_function,
     free_fn: MPI_Grequest_free_function,
@@ -566,14 +464,6 @@ pub fn RSMPI_CONVERSION_FN_NULL_fn() -> MPI_Datarep_conversion_function {
     crate::stub("RSMPI_CONVERSION_FN_NULL_fn")
 }
 
-pub fn RSMPI_DISPLACEMENT_CURRENT() -> MPI_Offset {
-    crate::stub("RSMPI_DISPLACEMENT_CURRENT")
-}
-
-pub fn RSMPI_DISPLACEMENT_CURRENT_fn() -> MPI_Offset {
-    crate::stub("RSMPI_DISPLACEMENT_CURRENT_fn")
-}
-
 pub fn RSMPI_DUP_FN() -> MPI_Copy_function {
     crate::stub("RSMPI_DUP_FN")
 }
@@ -672,30 +562,6 @@ pub fn RSMPI_MODE_NOSUCCEED() -> c_int {
 
 pub fn RSMPI_MODE_NOSUCCEED_fn() -> c_int {
     crate::stub("RSMPI_MODE_NOSUCCEED_fn")
-}
-
-pub fn RSMPI_MODE_SEQUENTIAL() -> c_int {
-    crate::stub("RSMPI_MODE_SEQUENTIAL")
-}
-
-pub fn RSMPI_MODE_SEQUENTIAL_fn() -> c_int {
-    crate::stub("RSMPI_MODE_SEQUENTIAL_fn")
-}
-
-pub fn RSMPI_MODE_UNIQUE_OPEN() -> c_int {
-    crate::stub("RSMPI_MODE_UNIQUE_OPEN")
-}
-
-pub fn RSMPI_MODE_UNIQUE_OPEN_fn() -> c_int {
-    crate::stub("RSMPI_MODE_UNIQUE_OPEN_fn")
-}
-
-pub fn RSMPI_MODE_WRONLY() -> c_int {
-    crate::stub("RSMPI_MODE_WRONLY")
-}
-
-pub fn RSMPI_MODE_WRONLY_fn() -> c_int {
-    crate::stub("RSMPI_MODE_WRONLY_fn")
 }
 
 pub fn RSMPI_NO_OP() -> MPI_Op {
