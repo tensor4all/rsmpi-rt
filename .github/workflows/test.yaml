@@ -52,6 +52,7 @@ jobs:
       - name: Install (Linux)
         if: runner.os == 'Linux'
         run: |
+          ci/drop-microsoft-apt-source.sh
           sudo apt-get update
           sudo apt-get install -y llvm-dev libclang-dev pkgconf ${{ matrix.mpi_package }}
       - name: Install (MacOS)
