@@ -81,7 +81,7 @@ REFUSE = {
 # The `handle-out` names the generator opens, name by name, together with the test that exercises
 # each (tests/native_collectives.rs: the scenarios `out_handles`, `dist_graph_weights`, `requests`,
 # `mpi_io`, `comm_constructors`, `request_lifecycle`, `mpi_io_nonblocking`, `persistent_requests`,
-# `intercomm` and `derived_datatypes`). The signature cannot say whether a `*mut MPI_Xxx` is only written (`ho`)
+# `intercomm`, `derived_datatypes` and `mpi_io_shared`). The signature cannot say whether a `*mut MPI_Xxx` is only written (`ho`)
 # or passed in and written back (`hio`), so each out-pointer parameter is listed with its kind. A
 # name is opened only when every `*mut` single-handle parameter is in this table and every other
 # parameter is mechanical. All other `handle-out` names stay stubs. Add a name here together with
@@ -167,7 +167,8 @@ OUT_HANDLE_KINDS = {
     "MPI_Cancel": {"request": "hio"},
     # Scenario `mpi_io_nonblocking`: the eight nonblocking MPI-IO data-access calls. The file handle
     # is by value (kind `f`, so these are also `FILE_NAMES`) and the request is only written, when
-    # the call succeeded. The `_shared` forms stay stubs (shared file pointer).
+    # the call succeeded. The two `_shared` forms (shared file pointer) are in the scenario
+    # `mpi_io_shared`.
     "MPI_File_iread": {"request": "ho"},
     "MPI_File_iread_all": {"request": "ho"},
     "MPI_File_iread_at": {"request": "ho"},
@@ -176,6 +177,8 @@ OUT_HANDLE_KINDS = {
     "MPI_File_iwrite_all": {"request": "ho"},
     "MPI_File_iwrite_at": {"request": "ho"},
     "MPI_File_iwrite_at_all": {"request": "ho"},
+    "MPI_File_iread_shared": {"request": "ho"},
+    "MPI_File_iwrite_shared": {"request": "ho"},
     # Scenario `persistent_requests`. The five `*_init` calls produce a request like `MPI_Isend`;
     # nothing is started yet. `MPI_Start` takes the request by pointer and starts it, and the
     # handle stays the same (MPI-4.1 section 3.9: the request becomes active, it is not replaced),
@@ -241,6 +244,11 @@ STATUS_OUT = {
     # The `_end` of the four split collectives that are not ordered (scenario `mpi_io_split`).
     "MPI_File_read_all_end": "mpi_io_split", "MPI_File_read_at_all_end": "mpi_io_split",
     "MPI_File_write_all_end": "mpi_io_split", "MPI_File_write_at_all_end": "mpi_io_split",
+    # The shared-pointer and ordered data access, blocking and the `_end` of the ordered split
+    # collectives (scenario `mpi_io_shared`).
+    "MPI_File_read_shared": "mpi_io_shared", "MPI_File_write_shared": "mpi_io_shared",
+    "MPI_File_read_ordered": "mpi_io_shared", "MPI_File_write_ordered": "mpi_io_shared",
+    "MPI_File_read_ordered_end": "mpi_io_shared", "MPI_File_write_ordered_end": "mpi_io_shared",
 }
 
 # The setters that write the library's status bytes and define no source or tag: `MPI_Status_set_*`.
@@ -267,33 +275,17 @@ CARRIED_FILE = {
     # The `_begin` of the four split collectives that are not ordered (scenario `mpi_io_split`).
     "MPI_File_read_all_begin", "MPI_File_read_at_all_begin",
     "MPI_File_write_all_begin", "MPI_File_write_at_all_begin",
+    # The shared file pointer: `seek_shared` and `get_position_shared`, and the `_begin` of the two
+    # ordered split collectives (scenario `mpi_io_shared`).
+    "MPI_File_seek_shared", "MPI_File_get_position_shared",
+    "MPI_File_read_ordered_begin", "MPI_File_write_ordered_begin",
 }
 FILE_NAMES = (CARRIED_FILE | {n for n in OUT_HANDLE_KINDS if n.startswith("MPI_File_")}
               | {n for n in STATUS_OUT if n.startswith("MPI_File_")})
 
-SHARED_POINTER_NAMES = {
-    "MPI_File_read_shared", "MPI_File_write_shared", "MPI_File_read_ordered",
-    "MPI_File_write_ordered", "MPI_File_seek_shared", "MPI_File_get_position_shared",
-    "MPI_File_iread_shared", "MPI_File_iwrite_shared",
-    "MPI_File_read_ordered_begin", "MPI_File_read_ordered_end",
-    "MPI_File_write_ordered_begin", "MPI_File_write_ordered_end",
-}
-
-
-# MPI-IO constants that stay stubs, with the reason. The others (FILE_NULL, the six carried
-# modes and SEEK_*) are carried because the scenario `mpi_io` shows an effect of each.
-FILE_CONSTANT_REASONS = {
-    "RSMPI_MODE_WRONLY": "MPI-IO, stays a stub: only a failing read tells it apart from RDWR, and MPI-4.1 section 14.2.1 names no error for a read from a write-only file (it gives the mode POSIX's semantics; `MPI_ERR_AMODE` is the class of an amode passed to `MPI_File_open`, section 14.7), so a test of it would rest on behaviour the standard does not mandate",
-    "RSMPI_MODE_UNIQUE_OPEN": "MPI-IO, stays a stub: a hint with no effect observable through MPI",
-    "RSMPI_MODE_SEQUENTIAL": "MPI-IO, later: shared file pointer (acts through it)",
-    "RSMPI_DISPLACEMENT_CURRENT": "MPI-IO, later: shared file pointer (valid only with MODE_SEQUENTIAL)",
-}
-
 
 def file_reason(name):
     """Why a name with an `MPI_File` argument is not carried."""
-    if name in SHARED_POINTER_NAMES:
-        return "MPI-IO, later: shared file pointer (hidden pointer file in ROMIO, `sharedfp` component in ompio)"
     if name == "MPI_File_call_errhandler":
         return "MPI-IO, later: callbacks (testable only with a user handler)"
     if re.search(r"_(c2f|f2c)$", name):
@@ -417,8 +409,6 @@ def analyze(name, kind, argstr, ret):
         base = re.sub(r"_fn$", "", name)
         if base in SENTINEL_STUB_REASONS:
             return "constant", "RSMPI_* accessor, not a libmpi call: " + SENTINEL_STUB_REASONS[base], flags, {}
-        if base in FILE_CONSTANT_REASONS:
-            return "constant", "RSMPI_* accessor, not a libmpi call; " + FILE_CONSTANT_REASONS[base], flags, {}
         return "constant", "RSMPI_* accessor, not a libmpi call", flags, {}
     if name in REFUSE:
         return "refuse-candidate", REFUSE[name], flags, {}

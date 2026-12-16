@@ -28,9 +28,11 @@ its own kinds: `f` (by value) and `fp` (`MPI_File *`, written by `MPI_File_open`
 `c_int` slot. A name with an `MPI_File` argument is generated only if it is in `FILE_NAMES` (`CARRIED_FILE`
 plus the `MPI_File_*` keys of `OUT_HANDLE_KINDS` and `STATUS_OUT`) of `gen/classify_stubs.py`, and is added
 there together with a test. Every other MPI-IO name stays a stub with its own reason in `coverage.md`
-(shared file pointer including `MPI_File_iread_shared`, `_iwrite_shared` and the ordered split collectives
-`_read_ordered_begin`/`_end` and `_write_ordered_begin`/`_end`, callbacks, ...). The `_begin` calls of the four
-split collectives that are not ordered are in `CARRIED_FILE` and their `_end` calls (a status) in `STATUS_OUT`.
+(callbacks, ...). The `_begin` calls of the four
+split collectives that are not ordered and of the two ordered ones are in `CARRIED_FILE`, and their `_end` calls (a status)
+in `STATUS_OUT`. The shared file pointer calls (scenario `mpi_io_shared`) are carried like the others: the blocking
+`_read_shared`, `_write_shared`, `_read_ordered` and `_write_ordered` in `STATUS_OUT`, `_seek_shared` and
+`_get_position_shared` in `CARRIED_FILE`, and `_iread_shared` and `_iwrite_shared` in `OUT_HANDLE_KINDS`.
 A `*mut MPI_Status` argument is the `s` kind, which reads the status back into the neutral one
 (`read_status`, only when the call returned 0; after a single-completion call `MPI_ERROR` is undefined,
 MPI-4.1 section 3.7.3), but only for the names in the `STATUS_OUT` allowlist of `gen/classify_stubs.py`
@@ -155,10 +157,8 @@ Names stay stubs when they take callbacks, handle arrays, `MPI_Status` out-point
 symbol must stay a typed stub). Integer constants (`MPI_PROC_NULL`, `MPI_ERR_*`, `MPI_MODE_*`,
 `MPI_COMBINER_*`, ...) pass through untranslated, because the `RSMPI_*` accessors already return
 the identified family's values; callers must take them from those accessors. Several accessors
-the generated thunks need (`MPI_LOCK_*`, `MPI_COMBINER_*`, `MPI_ROOT`, the file modes
-`MPI_MODE_WRONLY` (the standard names no error for a read from a write-only file, so no test can rely on it),
-`_UNIQUE_OPEN` and `_SEQUENTIAL`, ...) are still stubs, so those calls panic at
-the accessor until the constants are carried (`MPI_FILE_NULL`, the other file modes and
+the generated thunks need (`MPI_LOCK_*`, `MPI_COMBINER_*`, `MPI_ROOT`, ...) are still stubs, so those calls panic at
+the accessor until the constants are carried (`MPI_FILE_NULL`, the file modes, `MPI_DISPLACEMENT_CURRENT` and
 `MPI_SEEK_*` are carried). The sentinel column of `coverage.md` is a name-based heuristic. Pointer sentinels are
 passed through as they are, because the `RSMPI_*` accessors return the loaded family's own value,
 read once from its table like a handle (maintainer decision on

@@ -139,11 +139,13 @@ count of a short read at the end of the file is the number of elements read). Th
 `_get_position`, `_get_byte_offset`, `_set_view`, `_get_view` (predefined types only), `_get_type_extent`,
 `_set_atomicity`, `_get_atomicity`, `_sync`, `_get_group`, `_get_info`, `_set_info`, `_get_errhandler` and
 `_set_errhandler`, with `RSMPI_FILE_NULL`, the file modes `RSMPI_MODE_CREATE`, `_RDONLY`, `_RDWR`, `_EXCL`,
-`_DELETE_ON_CLOSE` and `_APPEND`, and `RSMPI_SEEK_SET`, `_CUR` and `_END`. `MPI_File` is a pointer in every
+`_DELETE_ON_CLOSE`, `_APPEND`, `_WRONLY`, `_UNIQUE_OPEN` and `_SEQUENTIAL`, `RSMPI_DISPLACEMENT_CURRENT`, and `RSMPI_SEEK_SET`, `_CUR` and `_END`. `MPI_File` is a pointer in every
 family (ROMIO's `ADIOI_FileD *` in MPICH too), so it is never narrowed to a 32-bit handle. The shared file
-pointer (including the ordered split collectives `MPI_File_read_ordered_begin`, `_end` and the two `write` forms), `MPI_Register_datarep`, `RSMPI_MODE_WRONLY` (MPI-4.1 section
-14.2.1 names no error for a read from a write-only file, so a test would rest on unmandated behaviour),
-`RSMPI_MODE_UNIQUE_OPEN`, `RSMPI_MODE_SEQUENTIAL` and `RSMPI_DISPLACEMENT_CURRENT` stay stubs. An MPICH
+pointer calls (`MPI_File_read_shared`, `_write_shared`, `_seek_shared`, `_get_position_shared`, `_iread_shared`,
+`_iwrite_shared`) and the ordered ones (`_read_ordered`, `_write_ordered` and their split forms `_begin` and `_end`) are
+carried too. `RSMPI_MODE_UNIQUE_OPEN` is a promise of the caller with no effect the standard defines, so its value rests on the
+cited headers and on the library accepting it (`MPI_File_get_amode`), and the standard ABI family has no CI lane: its
+values are cited only. `MPI_Register_datarep` stays a stub. An MPICH
 built without ROMIO exports no `MPI_File_*` symbol (unconfirmed: no CI lane runs such a library, see
 [#17](https://github.com/tensor4all/rsmpi-rt/issues/17#issuecomment-7510953438)), so a carried
 `MPI_File_*` call raises `UnsupportedMpiCall` with `reason: NotExported` there. This is shown only

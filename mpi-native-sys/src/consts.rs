@@ -356,6 +356,24 @@ const_table! { addr;
         mpich: 128, ompi: 128, abi: 1,
         cite: sources!(mpi_io),
     }
+    mode_wronly: c_int [RSMPI_MODE_WRONLY, RSMPI_MODE_WRONLY_fn -> c_int] {
+        mpich: 4, ompi: 4, abi: 256,
+        cite: sources!(mpi_io),
+    }
+    mode_unique_open: c_int [RSMPI_MODE_UNIQUE_OPEN, RSMPI_MODE_UNIQUE_OPEN_fn -> c_int] {
+        mpich: 32, ompi: 32, abi: 128,
+        cite: sources!(mpi_io),
+    }
+    mode_sequential: c_int [RSMPI_MODE_SEQUENTIAL, RSMPI_MODE_SEQUENTIAL_fn -> c_int] {
+        mpich: 256, ompi: 256, abi: 64,
+        cite: sources!(mpi_io),
+    }
+    // `MPI_DISPLACEMENT_CURRENT` is an `MPI_Offset`: a literal in MPICH's ROMIO and Open MPI, `-1`
+    // in the standard ABI header.
+    displacement_current: i64 [RSMPI_DISPLACEMENT_CURRENT, RSMPI_DISPLACEMENT_CURRENT_fn -> MPI_Offset] {
+        mpich: -54_278_278, ompi: -54_278_278, abi: -1,
+        cite: sources!(mpi_io),
+    }
     seek_set: c_int [RSMPI_SEEK_SET, RSMPI_SEEK_SET_fn -> c_int] {
         mpich: 600, ompi: 600, abi: 403,
         cite: sources!(mpi_io),
@@ -1557,15 +1575,18 @@ mod tests {
                 c.mode_excl,
                 c.mode_delete_on_close,
                 c.mode_append,
+                c.mode_wronly,
+                c.mode_unique_open,
+                c.mode_sequential,
             ]
         };
-        assert_eq!(modes(&m), [1, 2, 8, 64, 16, 128]);
+        assert_eq!(modes(&m), [1, 2, 8, 64, 16, 128, 4, 32, 256]);
         assert_eq!(
             modes(&o),
             modes(&m),
             "Open MPI and ROMIO share their values"
         );
-        assert_eq!(modes(&a), [2, 16, 32, 8, 4, 1]);
+        assert_eq!(modes(&a), [2, 16, 32, 8, 4, 1, 256, 128, 64]);
         for (family, c) in [("mpich", &m), ("open mpi", &o), ("standard abi", &a)] {
             // The modes are OR-ed together, so each is a distinct single bit.
             let bits = modes(c);
@@ -1584,6 +1605,15 @@ mod tests {
         assert_eq!((m.seek_set, m.seek_cur, m.seek_end), (600, 602, 604));
         assert_eq!((o.seek_set, o.seek_cur, o.seek_end), (600, 602, 604));
         assert_eq!((a.seek_set, a.seek_cur, a.seek_end), (403, 401, 402));
+        // `MPI_DISPLACEMENT_CURRENT`: a literal in ROMIO and Open MPI, `-1` in the standard ABI.
+        assert_eq!(
+            (
+                m.displacement_current,
+                o.displacement_current,
+                a.displacement_current
+            ),
+            (-54_278_278, -54_278_278, -1)
+        );
         // `MPI_FILE_NULL`: a literal in MPICH (a null pointer) and in the standard ABI, an
         // address in Open MPI.
         assert_eq!((m.file_null, a.file_null), (0, 0x118));
