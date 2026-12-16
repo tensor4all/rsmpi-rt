@@ -82,18 +82,26 @@ macro_rules! sources {
     };
     (rma_windows) => {
         "MPICH: `pmodels/mpich` `src/include/mpi.h.in` at tag `v4.3.2` (`MPI_WIN_NULL` L268, \
-         the attribute keys L357-L361, flavors L510-L511, models L518-L519, lock types L566-L567, \
-         assertions L602-L606; `v4.2.0` L244, L333-L337, L481-L482, L489-L490, L533-L534, \
+         the attribute keys L357-L361, flavors L510-L513, models L518-L519, lock types L566-L567, \
+         assertions L602-L606; `v4.2.0` L244, L333-L337, L481-L484, L489-L490, L533-L534, \
          L569-L573 agrees): literals; \
          Open MPI: `open-mpi/ompi` tag `v5.0.10`, `ompi/include/mpi.h.in` (assertions L610-L614, \
-         lock types L616-L617, flavors L619-L620, models L624-L625, the attribute keys are the \
+         lock types L616-L617, flavors L619-L622, models L624-L625, the attribute keys are the \
          enumerators `MPI_WIN_BASE` to `MPI_WIN_MODEL` of the unnamed enum at L634-L649, after \
          `MPI_TAG_UB` to `MPI_UNIVERSE_SIZE`, so their values are the ordinals 7 to 11; \
          `MPI_WIN_NULL` L921 is `&ompi_mpi_win_null`); tag `v4.1.6` L580-L584, L586-L587, \
-         L589-L590, L594-L595, L604-L619 and L883 agrees; \
+         L589-L592, L594-L595, L604-L619 and L883 agrees; \
          standard ABI: `mpi-forum/mpi-abi-stubs` `d224b2bf` `mpi.h` (`MPI_WIN_NULL` L74, \
-         assertions L313-L317, lock types L393-L394, flavors L397-L398, models L403-L404, \
+         assertions L313-L317, lock types L393-L394, flavors L397-L400, models L403-L404, \
          attribute keys L430-L434)"
+    };
+    (rma_ops) => {
+        "MPICH: `pmodels/mpich` `src/include/mpi.h.in` at tag `v4.3.2` (`MPI_REPLACE` L297 and \
+         `MPI_NO_OP` L298: literals; `v4.2.0` L273-L274 agrees); \
+         Open MPI: `open-mpi/ompi` tag `v5.0.10`, `ompi/include/mpi.h.in` (L1227-L1228: \
+         `&ompi_mpi_op_replace` and `&ompi_mpi_op_no_op`, defined unconditionally in \
+         `ompi/op/op.c` L98 and L100); tag `v4.1.6` L1182-L1183 and `op.c` L92 and L94 agree; \
+         standard ABI: `mpi-forum/mpi-abi-stubs` `d224b2bf` `mpi.h` (L61-L62)"
     };
     (pointer_sentinels) => {
         "MPICH: 4.3.2 `src/include/mpi.h.in` (`(void *) -1`; `extern int * const` variables, \
@@ -442,6 +450,14 @@ const_table! { addr;
     }
     win_flavor_allocate: c_int [RSMPI_WIN_FLAVOR_ALLOCATE, RSMPI_WIN_FLAVOR_ALLOCATE_fn -> c_int] {
         mpich: 2, ompi: 2, abi: 312,
+        cite: sources!(rma_windows),
+    }
+    win_flavor_dynamic: c_int [RSMPI_WIN_FLAVOR_DYNAMIC, RSMPI_WIN_FLAVOR_DYNAMIC_fn -> c_int] {
+        mpich: 3, ompi: 3, abi: 313,
+        cite: sources!(rma_windows),
+    }
+    win_flavor_shared: c_int [RSMPI_WIN_FLAVOR_SHARED, RSMPI_WIN_FLAVOR_SHARED_fn -> c_int] {
+        mpich: 4, ompi: 4, abi: 314,
         cite: sources!(rma_windows),
     }
     // The memory models: MPICH numbers SEPARATE 1 and UNIFIED 2, Open MPI UNIFIED 0 and SEPARATE
@@ -1200,6 +1216,16 @@ const_table! { addr;
         mpich: 0x5800000c, ompi: addr("ompi_mpi_op_maxloc"), abi: 0x39,
         cite: sources!(headers),
     }
+    // The two ops that only one-sided accumulates take besides the reductions (MPI-4.1 section
+    // 12.3.4): `MPI_REPLACE` stores the origin value, `MPI_NO_OP` leaves the target as it is.
+    op_replace: usize [RSMPI_REPLACE, RSMPI_REPLACE_fn -> MPI_Op] {
+        mpich: 0x5800000d, ompi: addr("ompi_mpi_op_replace"), abi: 0x3c,
+        cite: sources!(rma_ops),
+    }
+    op_no_op: usize [RSMPI_NO_OP, RSMPI_NO_OP_fn -> MPI_Op] {
+        mpich: 0x5800000e, ompi: addr("ompi_mpi_op_no_op"), abi: 0x3d,
+        cite: sources!(rma_ops),
+    }
     /// Offsets of `MPI_SOURCE`, `MPI_TAG`, `MPI_ERROR` in the family's `MPI_Status`.
     status_offsets: (usize, usize, usize) [explicit] {
         mpich: MPICH_STATUS.offsets, ompi: OPEN_MPI_STATUS.offsets, abi: STANDARD_ABI_STATUS.offsets,
@@ -1752,8 +1778,15 @@ mod tests {
                 "{family}: assertions overlap"
             );
             assert_ne!(c.lock_exclusive, c.lock_shared, "{family}: lock types");
-            assert_ne!(
-                c.win_flavor_create, c.win_flavor_allocate,
+            let mut flavors = [
+                c.win_flavor_create,
+                c.win_flavor_allocate,
+                c.win_flavor_dynamic,
+                c.win_flavor_shared,
+            ];
+            flavors.sort_unstable();
+            assert!(
+                flavors.windows(2).all(|w| w[0] != w[1]),
                 "{family}: window flavors"
             );
             assert_ne!(c.win_separate, c.win_unified, "{family}: memory models");
@@ -1806,17 +1839,68 @@ mod tests {
                 c.lock_shared,
                 c.win_flavor_create,
                 c.win_flavor_allocate,
+                c.win_flavor_dynamic,
+                c.win_flavor_shared,
                 c.win_separate,
                 c.win_unified,
             ]
         };
-        assert_eq!(others(&m), [234, 235, 1, 2, 1, 2]);
+        assert_eq!(others(&m), [234, 235, 1, 2, 3, 4, 1, 2]);
         // Open MPI numbers UNIFIED 0 and SEPARATE 1, MPICH the other way round and from 1.
-        assert_eq!(others(&o), [1, 2, 1, 2, 1, 0]);
-        assert_eq!(others(&a), [301, 302, 311, 312, 322, 321]);
+        assert_eq!(others(&o), [1, 2, 1, 2, 3, 4, 1, 0]);
+        assert_eq!(others(&a), [301, 302, 311, 312, 313, 314, 322, 321]);
         // `MPI_WIN_NULL`: a literal in MPICH and in the standard ABI, an address in Open MPI.
         assert_eq!((m.win_null, a.win_null), (0x2000_0000, 0x110));
         assert_eq!(o.win_null, 0x1000);
+    }
+
+    /// `MPI_REPLACE` and `MPI_NO_OP`, from the headers named in the `rma_ops` citation. They are
+    /// pinned per family and must be distinct from each other and from the reductions: a row set
+    /// to another op's value would turn an accumulate into a different operation.
+    #[test]
+    fn replace_and_no_op_follow_the_family_headers() {
+        let m = Consts::for_family(Family::Mpich, |_| unreachable!());
+        let a = Consts::for_family(Family::StandardAbi, |_| unreachable!());
+        let mut next = 0x1000;
+        let o = Consts::for_family(Family::OpenMpi, |_| {
+            next += 0x100;
+            next
+        });
+        assert_eq!((m.op_replace, m.op_no_op), (0x5800_000d, 0x5800_000e));
+        assert_eq!((a.op_replace, a.op_no_op), (0x3c, 0x3d));
+        for (family, c) in [("mpich", &m), ("open mpi", &o), ("standard abi", &a)] {
+            let ops = [
+                c.op_max,
+                c.op_min,
+                c.op_sum,
+                c.op_prod,
+                c.op_land,
+                c.op_band,
+                c.op_lor,
+                c.op_bor,
+                c.op_lxor,
+                c.op_bxor,
+                c.op_minloc,
+                c.op_maxloc,
+                c.op_replace,
+                c.op_no_op,
+            ];
+            let mut sorted = ops;
+            sorted.sort_unstable();
+            assert!(
+                sorted.windows(2).all(|w| w[0] != w[1]),
+                "{family}: an op shares a handle with another"
+            );
+        }
+        // Open MPI: the two are the addresses of their own symbols, read once each.
+        let mut seen = Vec::new();
+        let _ = Consts::for_family(Family::OpenMpi, |n| {
+            seen.push(n.to_string());
+            0x1000 + seen.len()
+        });
+        for symbol in ["ompi_mpi_op_replace", "ompi_mpi_op_no_op"] {
+            assert_eq!(seen.iter().filter(|n| *n == symbol).count(), 1, "{symbol}");
+        }
     }
 
     #[test]
@@ -1847,6 +1931,8 @@ mod tests {
             "ompi_mpi_op_prod",
             "ompi_mpi_op_maxloc",
             "ompi_mpi_op_minloc",
+            "ompi_mpi_op_replace",
+            "ompi_mpi_op_no_op",
             "ompi_mpi_longdbl_int",
             "ompi_mpi_2int",
             "ompi_mpi_integer4",
@@ -1885,6 +1971,8 @@ mod tests {
                 ("op_bxor", c.op_bxor),
                 ("op_minloc", c.op_minloc),
                 ("op_maxloc", c.op_maxloc),
+                ("op_replace", c.op_replace),
+                ("op_no_op", c.op_no_op),
             ]
         }};
     }
@@ -2003,6 +2091,8 @@ mod tests {
             ("op_min", c.op_min, 6),
             ("op_max", c.op_max, 6),
             ("op_sum", c.op_sum, 6),
+            ("op_replace", c.op_replace, 6),
+            ("op_no_op", c.op_no_op, 6),
         ]
     }
 
