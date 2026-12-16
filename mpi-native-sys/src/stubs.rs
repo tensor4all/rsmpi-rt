@@ -9,22 +9,6 @@ use std::os::raw::*;
 
 use crate::{callback_types::*, types::*};
 
-pub unsafe fn MPIX_Query_cuda_support() -> c_int {
-    crate::stub("MPIX_Query_cuda_support")
-}
-
-pub unsafe fn MPIX_Query_hip_support() -> c_int {
-    crate::stub("MPIX_Query_hip_support")
-}
-
-pub unsafe fn MPIX_Query_rocm_support() -> c_int {
-    crate::stub("MPIX_Query_rocm_support")
-}
-
-pub unsafe fn MPIX_Query_ze_support() -> c_int {
-    crate::stub("MPIX_Query_ze_support")
-}
-
 pub unsafe fn MPI_Comm_accept(
     port_name: *const c_char,
     info: MPI_Info,
@@ -478,10 +462,6 @@ pub fn RSMPI_ERRCODES_IGNORE() -> *mut c_int {
 
 pub fn RSMPI_ERRCODES_IGNORE_fn() -> *mut c_int {
     crate::stub("RSMPI_ERRCODES_IGNORE_fn")
-}
-
-pub fn RSMPI_FLOAT_COMPLEX_fn() -> MPI_Datatype {
-    crate::stub("RSMPI_FLOAT_COMPLEX_fn")
 }
 
 pub fn RSMPI_F_STATUSES_IGNORE() -> *mut MPI_Fint {

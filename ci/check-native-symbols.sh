@@ -105,10 +105,21 @@ if [ ! -s "${tmp}/carried" ] || [ ! -s "${tmp}/exports" ]; then
   exit 1
 fi
 
-comm -23 "${tmp}/carried" "${tmp}/exports" >"${tmp}/missing"
+# The four `MPIX_Query_*` extensions are carried thunks that a library need not export; a
+# missing one raises `NotExported` at the call. They are the only names left out of this check,
+# and the scenario `mpix_query` checks each against `nm` (ci/run-native-scenarios.sh). All four
+# must be among the thunks, so the exemption cannot outlive the names.
+printf '%s\n' MPIX_Query_cuda_support MPIX_Query_hip_support MPIX_Query_rocm_support MPIX_Query_ze_support |
+  sort >"${tmp}/optional"
+if [ "$(comm -12 "${tmp}/carried" "${tmp}/optional" | wc -l | tr -d ' ')" -ne 4 ]; then
+  echo "symbol guard: the four MPIX_Query_* names are not all among the carried thunks" >&2
+  exit 1
+fi
+comm -23 "${tmp}/carried" "${tmp}/optional" >"${tmp}/required"
+comm -23 "${tmp}/required" "${tmp}/exports" >"${tmp}/missing"
 if [ -s "${tmp}/missing" ]; then
   echo "carried symbols not exported by ${library}:" >&2
   cat "${tmp}/missing" >&2
   exit 1
 fi
-echo "all $(wc -l <"${tmp}/carried" | tr -d ' ') carried symbols ($(wc -l <"${tmp}/thunks" | tr -d ' ') thunks, $(wc -l <"${tmp}/handwritten" | tr -d ' ') hand-written) exported by ${library}"
+echo "all $(wc -l <"${tmp}/required" | tr -d ' ') required carried symbols ($(wc -l <"${tmp}/thunks" | tr -d ' ') thunks, $(wc -l <"${tmp}/handwritten" | tr -d ' ') hand-written, minus the four optional MPIX_Query_* names) exported by ${library}"

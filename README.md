@@ -86,7 +86,8 @@ returned as the family defines them and are checked against an MPI library built
 support. Reductions on the `long double` types (`SUM` on the real and the two complex types,
 `MAXLOC`/`MINLOC` on `MPI_LONG_DOUBLE_INT`) are exercised on Linux/x86-64, with the x87 bytes encoded by
 hand. The other carried datatypes are checked for name and size, and some of them also by a
-reduction.
+reduction. `RSMPI_FLOAT_COMPLEX_fn` (the datatype `Complex32` uses, an alias of `MPI_C_FLOAT_COMPLEX`) is carried, and the
+scenario `complex32_round_trip` broadcasts `Complex32` values.
 MPICH encodes the size of several datatypes in its handle, and `configure` decides that size
 (the Fortran kinds, `long double`, `wchar_t`, `MPI_Aint`, the C and C++ complex types, the
 C `short`/`int`/`long` types). The MPICH table pins the values of an LP64 Linux build with
@@ -126,6 +127,11 @@ Inter-communicators made from two intra-communicators are carried (scenario `int
 `MPI_Intercomm_merge`, `MPI_Comm_remote_group`, `MPI_Comm_disconnect` and `RSMPI_ROOT`, the `root` argument of
 the sending process of an inter-communicator `MPI_Bcast`. The dynamic-process calls (`MPI_Comm_spawn`,
 `_spawn_multiple`, `_accept`, `_connect`, `_join`) stay stubs.
+The four `MPIX_Query_cuda_support`, `_hip_support`, `_rocm_support` and `_ze_support` extensions are carried as
+ordinary thunks (scenario `mpix_query`). A library need not export them, and one it lacks raises `UnsupportedMpiCall`
+with `reason: NotExported` at the call, as for any carried function; `ci/check-native-symbols.sh` leaves exactly
+these four out of its export check, and the scenario compares each with an expected set that `ci/run-native-scenarios.sh`
+reads from `nm -D --defined-only` on the loaded library.
 MPI-IO is carried for the file calls that take or write no status, for the eight nonblocking data-access calls
 (`MPI_File_iread`, `_iread_all`, `_iread_at`, `_iread_at_all`, `_iwrite`, `_iwrite_all`, `_iwrite_at` and
 `_iwrite_at_all`, scenario `mpi_io_nonblocking`: the request is an `ho` out-handle, completed with `MPI_Wait`), for the

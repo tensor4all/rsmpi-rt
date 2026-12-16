@@ -37,6 +37,14 @@ constant!(
     c_float_complex
 );
 
+/// `RSMPI_FLOAT_COMPLEX_fn`: the datatype `mpi-sys`'s `rsmpi.c` defines as
+/// `RSMPI_FLOAT_COMPLEX = MPI_C_FLOAT_COMPLEX`, so it reads the `c_float_complex` row like
+/// [`RSMPI_C_COMPLEX`]. Only the `_fn` spelling is on the `ffi` surface (`rsmpi-rt`'s
+/// `Complex32` equivalence uses it), so there is no plain accessor.
+pub fn RSMPI_FLOAT_COMPLEX_fn() -> MPI_Datatype {
+    loaded_for("RSMPI_FLOAT_COMPLEX_fn").consts.c_float_complex as MPI_Datatype
+}
+
 /// `MPI_SUCCESS` is 0 in every family; this needs no library.
 pub fn RSMPI_SUCCESS() -> c_int {
     crate::consts::SUCCESS

@@ -141,6 +141,11 @@ const SCENARIOS: &[(&str, Scenario)] = &[
     ("all_reduce_long_double", all_reduce_long_double),
     ("nonblocking_collectives", nonblocking_collectives),
     ("w_collectives", w_collectives),
+    ("mpix_query", mpix_query),
+    // Compiled only with the `complex` feature; `ci/run-native-scenarios.sh` builds this binary
+    // with it and requires the `ok` line of every rank, so a leg cannot drop the step.
+    #[cfg(feature = "complex")]
+    ("complex32_round_trip", complex32_round_trip),
 ];
 
 fn main() {
@@ -5464,6 +5469,9 @@ fn predefined_table() -> Vec<Predefined> {
         predefined!(RSMPI_OFFSET, "MPI_OFFSET", size_of::<ffi::MPI_Offset>()),
         predefined!(RSMPI_C_COMPLEX, "MPI_C_COMPLEX", 8),
         predefined!(alias RSMPI_C_FLOAT_COMPLEX, "MPI_C_COMPLEX", 8),
+        // `RSMPI_FLOAT_COMPLEX_fn` is what `Complex32` uses; `mpi-sys` defines it as
+        // `MPI_C_FLOAT_COMPLEX`.
+        predefined!(alias RSMPI_FLOAT_COMPLEX_fn, "MPI_C_COMPLEX", 8),
         predefined!(RSMPI_C_DOUBLE_COMPLEX, "MPI_C_DOUBLE_COMPLEX", 16),
         predefined!(
             RSMPI_C_LONG_DOUBLE_COMPLEX,
@@ -5559,6 +5567,11 @@ fn predefined_datatypes(_comm: &SimpleCommunicator) {
         ffi::RSMPI_C_COMPLEX(),
         ffi::RSMPI_C_FLOAT_COMPLEX(),
         "C_COMPLEX alias"
+    );
+    assert_eq!(
+        ffi::RSMPI_FLOAT_COMPLEX_fn(),
+        ffi::RSMPI_C_FLOAT_COMPLEX(),
+        "FLOAT_COMPLEX_fn alias"
     );
 }
 
@@ -10797,4 +10810,146 @@ fn w_nonblocking(comm: &SimpleCommunicator, types: &WTypes) {
     }
 
     held.expect(0, "at the end of w_collectives");
+}
+
+/// The four `MPIX_Query_*` extensions: no arguments, `int` result. They are library extensions,
+/// not MPI standard functions, so a library need not export them (`MPICH` and `Open MPI` differ).
+const MPIX_QUERIES: [(&str, unsafe fn() -> c_int); 4] = [
+    ("MPIX_Query_cuda_support", ffi::MPIX_Query_cuda_support),
+    ("MPIX_Query_hip_support", ffi::MPIX_Query_hip_support),
+    ("MPIX_Query_rocm_support", ffi::MPIX_Query_rocm_support),
+    ("MPIX_Query_ze_support", ffi::MPIX_Query_ze_support),
+];
+
+/// The set of the four names the library exports, as `ci/run-native-scenarios.sh` computed it
+/// from `nm -D --defined-only` on the loaded library (`RSMPI_NATIVE_EXPECT_MPIX`, a
+/// space-separated list that may be empty), independently of the loader's `dlsym`. With
+/// `RSMPI_NATIVE_EXPECT_FAMILY` set a missing variable fails; without it (a local run) the set
+/// comes from `availability`, which is the loader's own answer and shows nothing independent.
+fn expected_mpix_exports() -> Vec<String> {
+    let family_set = std::env::var_os("RSMPI_NATIVE_EXPECT_FAMILY").is_some_and(|f| !f.is_empty());
+    match std::env::var("RSMPI_NATIVE_EXPECT_MPIX") {
+        Ok(list) => {
+            let names: Vec<String> = list.split_whitespace().map(String::from).collect();
+            for name in &names {
+                assert!(
+                    MPIX_QUERIES.iter().any(|(n, _)| n == name),
+                    "RSMPI_NATIVE_EXPECT_MPIX names {name}, which is not one of the four MPIX_Query_* names"
+                );
+            }
+            names
+        }
+        Err(std::env::VarError::NotPresent) if family_set => panic!(
+            "RSMPI_NATIVE_EXPECT_MPIX is not set although RSMPI_NATIVE_EXPECT_FAMILY is: \
+             the expected export set must come from the CI script"
+        ),
+        Err(std::env::VarError::NotPresent) => MPIX_QUERIES
+            .iter()
+            .filter(|(n, _)| {
+                ffi::capability::availability(n).ok()
+                    == Some(ffi::capability::Availability::Available)
+            })
+            .map(|(n, _)| n.to_string())
+            .collect(),
+        Err(std::env::VarError::NotUnicode(raw)) => {
+            panic!("RSMPI_NATIVE_EXPECT_MPIX is not valid UTF-8: {raw:?}")
+        }
+    }
+}
+
+/// Each `MPIX_Query_*` call on the loaded library: a name the library exports returns 0 or 1
+/// (the documented contract of each library, see the PR text) and is not counted as a stub hit;
+/// a name it does not export raises `UnsupportedMpiCall` with `NotExported`, counted exactly once.
+/// `capability::availability` and `mpi::environment::is_supported` agree with the exported set.
+/// No value is asserted beyond 0 or 1: whether a build has GPU support is not the test's claim.
+fn mpix_query(_comm: &SimpleCommunicator) {
+    use ffi::capability::{availability, Availability};
+    let exported = expected_mpix_exports();
+    for (name, call) in MPIX_QUERIES {
+        let is_exported = exported.iter().any(|n| n == name);
+        let expected = if is_exported {
+            Availability::Available
+        } else {
+            Availability::Unsupported(ffi::UnsupportedReason::NotExported)
+        };
+        assert_eq!(
+            availability(name).ok(),
+            Some(expected),
+            "availability({name})"
+        );
+        assert_eq!(
+            mpi::environment::is_supported(name),
+            is_exported,
+            "is_supported({name})"
+        );
+        let before = ffi::stub_hits();
+        let outcome = catch_unwind(AssertUnwindSafe(|| unsafe { call() }));
+        if is_exported {
+            let value = outcome.unwrap_or_else(|payload| {
+                panic!(
+                    "{name} is exported by the library but the call raised: {}",
+                    panic_message(&payload)
+                )
+            });
+            assert!(
+                value == 0 || value == 1,
+                "{name} returned {value}, not 0 or 1"
+            );
+            assert_eq!(
+                ffi::stub_hits(),
+                before,
+                "{name}: a real call is no stub hit"
+            );
+            println!("mpix_query: {name} exported value={value}");
+        } else {
+            let payload = match outcome {
+                Ok(value) => panic!("{name} returned {value} although the library lacks it"),
+                Err(payload) => payload,
+            };
+            let miss = payload
+                .downcast_ref::<ffi::UnsupportedMpiCall>()
+                .unwrap_or_else(|| panic!("{name}: the payload is not UnsupportedMpiCall"));
+            assert_eq!(miss.name, name, "{name}: payload name");
+            assert_eq!(
+                miss.reason,
+                ffi::UnsupportedReason::NotExported,
+                "{name}: reason"
+            );
+            assert_eq!(ffi::stub_hits(), before + 1, "{name}: counted exactly once");
+            // Counted only now that the payload has matched exactly.
+            EXPECTED_REFUSALS.fetch_add(1, Ordering::SeqCst);
+            println!("mpix_query: {name} NotExported");
+        }
+        // The answer of the query does not change by the call.
+        assert_eq!(
+            availability(name).ok(),
+            Some(expected),
+            "availability({name}) after"
+        );
+    }
+}
+
+/// `Complex32` through the `mpi` crate's `Equivalence`: its datatype is the C float complex
+/// handle, and a broadcast from a non-zero root carries distinct real and imaginary parts
+/// (no reduction operation is involved). Before the alias `RSMPI_FLOAT_COMPLEX_fn` was carried,
+/// `Complex32::equivalent_datatype()` raised `UnsupportedMpiCall`.
+#[cfg(feature = "complex")]
+fn complex32_round_trip(comm: &SimpleCommunicator) {
+    use num_complex::Complex32;
+    assert_eq!(
+        Complex32::equivalent_datatype().as_raw(),
+        ffi::RSMPI_C_FLOAT_COMPLEX(),
+        "Complex32 datatype handle"
+    );
+    let root = comm.size() - 1;
+    let expected: Vec<Complex32> = (0..7)
+        .map(|i| Complex32::new(1.5 * i as f32 - 3.0, 100.0 - 0.25 * i as f32))
+        .collect();
+    let mut values = if comm.rank() == root {
+        expected.clone()
+    } else {
+        vec![Complex32::new(0.0, 0.0); expected.len()]
+    };
+    comm.process_at_rank(root).broadcast_into(&mut values[..]);
+    assert_eq!(values, expected, "broadcast Complex32");
 }
