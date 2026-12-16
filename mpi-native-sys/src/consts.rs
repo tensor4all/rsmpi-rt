@@ -80,6 +80,21 @@ macro_rules! sources {
          standard ABI: `mpi-forum/mpi-abi-stubs` `d224b2bf` `mpi.h` (L302-L310, L407-L413); the \
          same values as `src/binding/abi/mpi_abi.h` at MPICH tag `v5.0.0`"
     };
+    (rma_windows) => {
+        "MPICH: `pmodels/mpich` `src/include/mpi.h.in` at tag `v4.3.2` (`MPI_WIN_NULL` L268, \
+         the attribute keys L357-L361, flavors L510-L511, models L518-L519, lock types L566-L567, \
+         assertions L602-L606; `v4.2.0` L244, L333-L337, L481-L482, L489-L490, L533-L534, \
+         L569-L573 agrees): literals; \
+         Open MPI: `open-mpi/ompi` tag `v5.0.10`, `ompi/include/mpi.h.in` (assertions L610-L614, \
+         lock types L616-L617, flavors L619-L620, models L624-L625, the attribute keys are the \
+         enumerators `MPI_WIN_BASE` to `MPI_WIN_MODEL` of the unnamed enum at L634-L649, after \
+         `MPI_TAG_UB` to `MPI_UNIVERSE_SIZE`, so their values are the ordinals 7 to 11; \
+         `MPI_WIN_NULL` L921 is `&ompi_mpi_win_null`); tag `v4.1.6` L580-L584, L586-L587, \
+         L589-L590, L594-L595, L604-L619 and L883 agrees; \
+         standard ABI: `mpi-forum/mpi-abi-stubs` `d224b2bf` `mpi.h` (`MPI_WIN_NULL` L74, \
+         assertions L313-L317, lock types L393-L394, flavors L397-L398, models L403-L404, \
+         attribute keys L430-L434)"
+    };
     (pointer_sentinels) => {
         "MPICH: 4.3.2 `src/include/mpi.h.in` (`(void *) -1`; `extern int * const` variables, \
          whose **contents** are read, see [`Consts::unweighted`]); \
@@ -385,6 +400,89 @@ const_table! { addr;
     seek_end: c_int [RSMPI_SEEK_END, RSMPI_SEEK_END_fn -> c_int] {
         mpich: 604, ompi: 604, abi: 402,
         cite: sources!(mpi_io),
+    }
+    /// `MPI_WIN_NULL`, what `MPI_Win_free` leaves in the handle it frees. `MPI_Win` is an `int`
+    /// in MPICH and a pointer elsewhere: MPICH and the standard ABI use a literal, Open MPI the
+    /// address of `ompi_mpi_win_null`.
+    win_null: usize [RSMPI_WIN_NULL, RSMPI_WIN_NULL_fn -> MPI_Win] {
+        mpich: 0x2000_0000,
+        // `MPI_WIN_NULL` is `&ompi_mpi_win_null`, defined unconditionally in `ompi/win/win.c`
+        // (tags `v4.1.6` L49 and `v5.0.10` L52), so the eager lookup is safe.
+        ompi: addr("ompi_mpi_win_null"),
+        abi: 0x110,
+        cite: sources!(rma_windows),
+    }
+    // The window attribute keys (`int` keyvals). MPICH and the standard ABI give them literals,
+    // Open MPI the ordinal of an enumerator: TAG_UB, HOST, IO, WTIME_IS_GLOBAL, APPNUM,
+    // LASTUSEDCODE, UNIVERSE_SIZE, then WIN_BASE, WIN_SIZE, WIN_DISP_UNIT, WIN_CREATE_FLAVOR and
+    // WIN_MODEL.
+    win_base: c_int [RSMPI_WIN_BASE, RSMPI_WIN_BASE_fn -> c_int] {
+        mpich: 0x6600_0001, ompi: 7, abi: 601,
+        cite: sources!(rma_windows),
+    }
+    win_size: c_int [RSMPI_WIN_SIZE, RSMPI_WIN_SIZE_fn -> c_int] {
+        mpich: 0x6600_0003, ompi: 8, abi: 603,
+        cite: sources!(rma_windows),
+    }
+    win_disp_unit: c_int [RSMPI_WIN_DISP_UNIT, RSMPI_WIN_DISP_UNIT_fn -> c_int] {
+        mpich: 0x6600_0005, ompi: 9, abi: 602,
+        cite: sources!(rma_windows),
+    }
+    win_create_flavor: c_int [RSMPI_WIN_CREATE_FLAVOR, RSMPI_WIN_CREATE_FLAVOR_fn -> c_int] {
+        mpich: 0x6600_0007, ompi: 10, abi: 604,
+        cite: sources!(rma_windows),
+    }
+    win_model: c_int [RSMPI_WIN_MODEL, RSMPI_WIN_MODEL_fn -> c_int] {
+        mpich: 0x6600_0009, ompi: 11, abi: 605,
+        cite: sources!(rma_windows),
+    }
+    win_flavor_create: c_int [RSMPI_WIN_FLAVOR_CREATE, RSMPI_WIN_FLAVOR_CREATE_fn -> c_int] {
+        mpich: 1, ompi: 1, abi: 311,
+        cite: sources!(rma_windows),
+    }
+    win_flavor_allocate: c_int [RSMPI_WIN_FLAVOR_ALLOCATE, RSMPI_WIN_FLAVOR_ALLOCATE_fn -> c_int] {
+        mpich: 2, ompi: 2, abi: 312,
+        cite: sources!(rma_windows),
+    }
+    // The memory models: MPICH numbers SEPARATE 1 and UNIFIED 2, Open MPI UNIFIED 0 and SEPARATE
+    // 1, the standard ABI UNIFIED 321 and SEPARATE 322.
+    win_separate: c_int [RSMPI_WIN_SEPARATE, RSMPI_WIN_SEPARATE_fn -> c_int] {
+        mpich: 1, ompi: 1, abi: 322,
+        cite: sources!(rma_windows),
+    }
+    win_unified: c_int [RSMPI_WIN_UNIFIED, RSMPI_WIN_UNIFIED_fn -> c_int] {
+        mpich: 2, ompi: 0, abi: 321,
+        cite: sources!(rma_windows),
+    }
+    // The assertions of `MPI_Win_fence`, `_post`, `_start` and `_lock`: single bits, OR-ed
+    // together. The three families number them differently.
+    win_mode_nocheck: c_int [RSMPI_MODE_NOCHECK, RSMPI_MODE_NOCHECK_fn -> c_int] {
+        mpich: 1024, ompi: 1, abi: 1024,
+        cite: sources!(rma_windows),
+    }
+    win_mode_nostore: c_int [RSMPI_MODE_NOSTORE, RSMPI_MODE_NOSTORE_fn -> c_int] {
+        mpich: 2048, ompi: 8, abi: 8192,
+        cite: sources!(rma_windows),
+    }
+    win_mode_noput: c_int [RSMPI_MODE_NOPUT, RSMPI_MODE_NOPUT_fn -> c_int] {
+        mpich: 4096, ompi: 4, abi: 4096,
+        cite: sources!(rma_windows),
+    }
+    win_mode_noprecede: c_int [RSMPI_MODE_NOPRECEDE, RSMPI_MODE_NOPRECEDE_fn -> c_int] {
+        mpich: 8192, ompi: 2, abi: 2048,
+        cite: sources!(rma_windows),
+    }
+    win_mode_nosucceed: c_int [RSMPI_MODE_NOSUCCEED, RSMPI_MODE_NOSUCCEED_fn -> c_int] {
+        mpich: 16384, ompi: 16, abi: 16384,
+        cite: sources!(rma_windows),
+    }
+    lock_exclusive: c_int [RSMPI_LOCK_EXCLUSIVE, RSMPI_LOCK_EXCLUSIVE_fn -> c_int] {
+        mpich: 234, ompi: 1, abi: 301,
+        cite: sources!(rma_windows),
+    }
+    lock_shared: c_int [RSMPI_LOCK_SHARED, RSMPI_LOCK_SHARED_fn -> c_int] {
+        mpich: 235, ompi: 2, abi: 302,
+        cite: sources!(rma_windows),
     }
     ident: c_int [RSMPI_IDENT, RSMPI_IDENT_fn -> c_int] {
         mpich: 0, ompi: 0, abi: 201,
@@ -1620,6 +1718,107 @@ mod tests {
         assert_eq!(o.file_null, 0x1000);
     }
 
+    /// The one-sided window constants of each family, from the headers named in the `rma_windows`
+    /// citation. The values are pinned per family and the invariants that a swap or a copy from
+    /// another family would break are checked on their own.
+    #[test]
+    fn window_constants_follow_the_family_headers() {
+        let m = Consts::for_family(Family::Mpich, |_| unreachable!());
+        let a = Consts::for_family(Family::StandardAbi, |_| unreachable!());
+        let o = Consts::for_family(Family::OpenMpi, |_| 0x1000);
+        let assertions = |c: &Consts| {
+            [
+                c.win_mode_nocheck,
+                c.win_mode_nostore,
+                c.win_mode_noput,
+                c.win_mode_noprecede,
+                c.win_mode_nosucceed,
+            ]
+        };
+        // NOCHECK, NOSTORE, NOPUT, NOPRECEDE, NOSUCCEED.
+        assert_eq!(assertions(&m), [1024, 2048, 4096, 8192, 16384]);
+        assert_eq!(assertions(&o), [1, 8, 4, 2, 16]);
+        assert_eq!(assertions(&a), [1024, 8192, 4096, 2048, 16384]);
+        for (family, c) in [("mpich", &m), ("open mpi", &o), ("standard abi", &a)] {
+            // The assertions are OR-ed together, so each is a distinct single bit.
+            let bits = assertions(c);
+            assert!(
+                bits.iter().all(|b| b.count_ones() == 1),
+                "{family}: an assertion is not a single bit"
+            );
+            assert_eq!(
+                bits.iter().fold(0, |all, b| all | b).count_ones(),
+                5,
+                "{family}: assertions overlap"
+            );
+            assert_ne!(c.lock_exclusive, c.lock_shared, "{family}: lock types");
+            assert_ne!(
+                c.win_flavor_create, c.win_flavor_allocate,
+                "{family}: window flavors"
+            );
+            assert_ne!(c.win_separate, c.win_unified, "{family}: memory models");
+            // The five window keys differ from each other and from the other predefined keys.
+            let mut keys = vec![
+                c.win_base,
+                c.win_size,
+                c.win_disp_unit,
+                c.win_create_flavor,
+                c.win_model,
+                c.tag_ub,
+                c.host,
+                c.io,
+                c.wtime_is_global,
+                c.appnum,
+                c.lastusedcode,
+                c.universe_size,
+            ];
+            keys.sort_unstable();
+            assert!(
+                keys.windows(2).all(|w| w[0] != w[1]),
+                "{family}: attribute keys collide"
+            );
+        }
+        let keys = |c: &Consts| {
+            [
+                c.win_base,
+                c.win_size,
+                c.win_disp_unit,
+                c.win_create_flavor,
+                c.win_model,
+            ]
+        };
+        assert_eq!(
+            keys(&m),
+            [
+                0x6600_0001,
+                0x6600_0003,
+                0x6600_0005,
+                0x6600_0007,
+                0x6600_0009
+            ]
+        );
+        // Open MPI numbers the keys by enumerator, after the seven that precede them.
+        assert_eq!(keys(&o), [7, 8, 9, 10, 11]);
+        assert_eq!(keys(&a), [601, 603, 602, 604, 605]);
+        let others = |c: &Consts| {
+            [
+                c.lock_exclusive,
+                c.lock_shared,
+                c.win_flavor_create,
+                c.win_flavor_allocate,
+                c.win_separate,
+                c.win_unified,
+            ]
+        };
+        assert_eq!(others(&m), [234, 235, 1, 2, 1, 2]);
+        // Open MPI numbers UNIFIED 0 and SEPARATE 1, MPICH the other way round and from 1.
+        assert_eq!(others(&o), [1, 2, 1, 2, 1, 0]);
+        assert_eq!(others(&a), [301, 302, 311, 312, 322, 321]);
+        // `MPI_WIN_NULL`: a literal in MPICH and in the standard ABI, an address in Open MPI.
+        assert_eq!((m.win_null, a.win_null), (0x2000_0000, 0x110));
+        assert_eq!(o.win_null, 0x1000);
+    }
+
     #[test]
     fn open_mpi_constants_are_addresses_read_once() {
         let mut seen = Vec::new();
@@ -1827,6 +2026,7 @@ mod tests {
             ("info_null", m.info_null),
             ("message_null", m.message_null),
             ("request_null", m.request_null),
+            ("win_null", m.win_null),
         ] {
             assert_eq!(
                 (h as u32) >> 30,
@@ -1859,6 +2059,7 @@ mod tests {
             a.errors_are_fatal,
             a.errors_return,
             a.file_null,
+            a.win_null,
             a.byte,
             a.int8_t,
             a.int16_t,
