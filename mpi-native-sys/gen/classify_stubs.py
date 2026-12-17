@@ -43,6 +43,8 @@ def rustfmt(src):
 # src/capability/mod.rs derives each entry's expected backing from the function bodies.
 # Computed in Rust, no library needed.
 RUST_ONLY = {"MPI_Aint_add", "MPI_Aint_diff", "RSMPI_SUCCESS", "RSMPI_SUCCESS_fn",
+             "RSMPI_ARGV_NULL", "RSMPI_ARGV_NULL_fn", "RSMPI_ARGVS_NULL", "RSMPI_ARGVS_NULL_fn",
+             "RSMPI_ERRCODES_IGNORE", "RSMPI_ERRCODES_IGNORE_fn",
              "RSMPI_STATUS_IGNORE", "RSMPI_STATUS_IGNORE_fn",
              "RSMPI_STATUSES_IGNORE", "RSMPI_STATUSES_IGNORE_fn",
              "RSMPI_BOTTOM", "RSMPI_BOTTOM_fn"}
@@ -232,6 +234,14 @@ OUT_HANDLE_KINDS = {
     "MPI_Intercomm_merge": {"newintracomm": "ho"},
     "MPI_Comm_remote_group": {"group": "ho"},
     "MPI_Comm_disconnect": {"comm": "hio"},
+    # Scenario `dynamic_processes` (MPI-4.1 sections 11.8.2, 11.9 and 11.10.5). Each call only writes
+    # the new inter-communicator (`MPI_Comm_join` may write `MPI_COMM_NULL` when it cannot make one,
+    # section 11.10.5, which the copy-back passes on like any other value). `MPI_Comm_spawn_multiple`
+    # is hand-written (`functions.rs`): its `array_of_info` is an array of handles.
+    "MPI_Comm_spawn": {"intercomm": "ho"},
+    "MPI_Comm_accept": {"newcomm": "ho"},
+    "MPI_Comm_connect": {"newcomm": "ho"},
+    "MPI_Comm_join": {"intercomm": "ho"},
     # Scenario `derived_datatypes` (MPI-4.1 sections 5.1.2, 5.1.9 and 5.1.10). Each constructor only
     # writes its new handle and never reads the old one. `MPI_Type_commit` takes the handle in and
     # out and leaves it unchanged (section 5.1.9), so `hio` seeds the slot from the caller's handle
@@ -343,9 +353,6 @@ SENTINEL_NAMES = {
 
 # Pointer-sentinel accessors that stay stubs: carried only with a test that reaches them.
 SENTINEL_STUB_REASONS = {
-    "RSMPI_ERRCODES_IGNORE": "pointer sentinel, null in every family; stays a stub until the spawn functions are carried",
-    "RSMPI_ARGV_NULL": "pointer sentinel, null in every family; stays a stub until the spawn functions are carried",
-    "RSMPI_ARGVS_NULL": "pointer sentinel, null in every family; stays a stub until the spawn functions are carried",
     "RSMPI_F_STATUS_IGNORE": "Fortran status sentinel (`MPI_Fint *`); stays a stub until the Fortran-interop functions are carried",
     "RSMPI_F_STATUSES_IGNORE": "Fortran status sentinel (`MPI_Fint *`); stays a stub until the Fortran-interop functions are carried",
 }

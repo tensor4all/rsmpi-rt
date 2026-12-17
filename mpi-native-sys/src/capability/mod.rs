@@ -115,7 +115,7 @@ mod tests {
     /// the lists. Nothing here says a library answers right (the scenario tests do, on the legs).
     #[test]
     fn availability_without_a_library() {
-        for stub in ["MPI_Comm_spawn_multiple", "MPI_Comm_accept"] {
+        for stub in ["MPI_Comm_create_keyval", "MPI_Op_create"] {
             assert_eq!(
                 availability(stub).ok(),
                 Some(Availability::Unsupported(UnsupportedReason::Stub)),

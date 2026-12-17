@@ -1177,6 +1177,131 @@ pub unsafe fn MPI_Type_create_struct(
     }
 }
 
+/// `MPI_Comm_spawn_multiple(count, array_of_commands, array_of_argv, array_of_maxprocs,
+/// array_of_info, root, comm, intercomm, array_of_errcodes)` (MPI-4.1 section 11.8.3).
+///
+/// Written by hand because `array_of_info` is an array of `MPI_Info` handles. The MPICH arm
+/// narrows the `count` handles into a `c_int` scratch ([`HandlesIn`], never written back: the
+/// array is `const`); the pointer families pass the caller's array through. The standard makes
+/// `count`, `array_of_commands`, `array_of_argv`, `array_of_maxprocs` and `array_of_info`
+/// "significant only at root", so a process that is not the root may pass any `count` and any
+/// pointer there: only the root's array is read (`MPI_Comm_rank` of `comm` decides, in the MPICH
+/// arm), and every other process hands the library a one-element scratch it is not to read.
+/// `intercomm` goes through a `c_int` slot in the MPICH arm, copied to the caller only when the
+/// call returned 0, like the generated constructors (`ho`). The command, argument and
+/// error-code arrays pass through in every family, with `RSMPI_ARGVS_NULL` and
+/// `RSMPI_ERRCODES_IGNORE` the null pointers they are.
+///
+/// # Safety
+///
+/// MPI must be initialized and not finalized. `comm` must be a live, non-null
+/// intra-communicator from the loaded MPI library (`MPI_COMM_WORLD` and `MPI_COMM_SELF`
+/// are valid); all its ranks must call collectively with the same valid `root`.
+///
+/// At root, `count` must be positive. The command, maxprocs and info arrays must each
+/// contain `count` readable entries: pointers to NUL-terminated command strings,
+/// nonnegative process counts, and live info handles from the same library (or
+/// `MPI_INFO_NULL`), respectively. `array_of_argv` must be `MPI_ARGVS_NULL` or point
+/// to `count` readable argv pointers, each pointing to a null-terminated array of
+/// pointers to NUL-terminated strings. All root inputs must remain valid until return.
+///
+/// On every rank, `intercomm` must point to writable storage for one `MPI_Comm`.
+/// Unless `array_of_errcodes` is `MPI_ERRCODES_IGNORE`, it must point to writable
+/// storage for the sum of the requested process counts in `c_int` entries. Both
+/// outputs must be suitably aligned, nonoverlapping, and valid until return.
+pub unsafe fn MPI_Comm_spawn_multiple(
+    count: c_int,
+    array_of_commands: *mut *mut c_char,
+    array_of_argv: *mut *mut *mut c_char,
+    array_of_maxprocs: *const c_int,
+    array_of_info: *const MPI_Info,
+    root: c_int,
+    comm: MPI_Comm,
+    intercomm: *mut MPI_Comm,
+    array_of_errcodes: *mut c_int,
+) -> c_int {
+    let lib = loaded_for("MPI_Comm_spawn_multiple");
+    match lib.family {
+        Family::Mpich => {
+            type F = unsafe extern "C" fn(
+                c_int,
+                *mut *mut c_char,
+                *mut *mut *mut c_char,
+                *const c_int,
+                *const c_int,
+                c_int,
+                c_int,
+                *mut c_int,
+                *mut c_int,
+            ) -> c_int;
+            static FN: OnceLock<usize> = OnceLock::new();
+            let f: F =
+                std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Comm_spawn_multiple")));
+            let mut my_rank: c_int = -1;
+            let rc = MPI_Comm_rank(comm, &mut my_rank);
+            if rc != 0 {
+                return rc;
+            }
+            let mut infos = if my_rank == root {
+                HandlesIn::narrow(array_of_info, array_len(count))
+            } else {
+                HandlesIn::narrow(std::ptr::null(), 0)
+            };
+            let mut dummy: c_int = 0;
+            let info_ptr = if my_rank == root {
+                infos.as_ptr()
+            } else {
+                &mut dummy as *const c_int
+            };
+            let mut handle: c_int = 0;
+            let rc = f(
+                count,
+                array_of_commands,
+                array_of_argv,
+                array_of_maxprocs,
+                info_ptr,
+                root,
+                to_int(comm),
+                &mut handle,
+                array_of_errcodes,
+            );
+            if rc == 0 {
+                *intercomm = from_int(handle);
+            }
+            rc
+        }
+        Family::OpenMpi | Family::StandardAbi => {
+            type F = unsafe extern "C" fn(
+                c_int,
+                *mut *mut c_char,
+                *mut *mut *mut c_char,
+                *const c_int,
+                *const *mut c_void,
+                c_int,
+                *mut c_void,
+                *mut *mut c_void,
+                *mut c_int,
+            ) -> c_int;
+            static FN: OnceLock<usize> = OnceLock::new();
+            let f: F =
+                std::mem::transmute(*FN.get_or_init(|| resolve(lib, "MPI_Comm_spawn_multiple")));
+            // The crate is 64-bit only (`types.rs`): `*const usize` and `*const *mut c_void`
+            // point at the same 8 bytes.
+            f(
+                count,
+                array_of_commands,
+                array_of_argv,
+                array_of_maxprocs,
+                array_of_info as *const *mut c_void,
+                root,
+                to_ptr(comm),
+                intercomm as *mut *mut c_void,
+                array_of_errcodes,
+            )
+        }
+    }
+}
+
 /// `MPI_Type_get_contents(datatype, max_integers, max_addresses, max_datatypes, integers,
 /// addresses, datatypes)` (MPI-4.1 section 5.1.13).
 ///

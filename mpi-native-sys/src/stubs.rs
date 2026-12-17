@@ -9,28 +9,8 @@ use std::os::raw::*;
 
 use crate::{callback_types::*, types::*};
 
-pub unsafe fn MPI_Comm_accept(
-    port_name: *const c_char,
-    info: MPI_Info,
-    root: c_int,
-    comm: MPI_Comm,
-    newcomm: *mut MPI_Comm,
-) -> c_int {
-    crate::stub("MPI_Comm_accept")
-}
-
 pub unsafe fn MPI_Comm_c2f(comm: MPI_Comm) -> MPI_Fint {
     crate::stub("MPI_Comm_c2f")
-}
-
-pub unsafe fn MPI_Comm_connect(
-    port_name: *const c_char,
-    info: MPI_Info,
-    root: c_int,
-    comm: MPI_Comm,
-    newcomm: *mut MPI_Comm,
-) -> c_int {
-    crate::stub("MPI_Comm_connect")
 }
 
 pub unsafe fn MPI_Comm_create_errhandler(
@@ -51,37 +31,6 @@ pub unsafe fn MPI_Comm_create_keyval(
 
 pub unsafe fn MPI_Comm_f2c(comm: MPI_Fint) -> MPI_Comm {
     crate::stub("MPI_Comm_f2c")
-}
-
-pub unsafe fn MPI_Comm_join(fd: c_int, intercomm: *mut MPI_Comm) -> c_int {
-    crate::stub("MPI_Comm_join")
-}
-
-pub unsafe fn MPI_Comm_spawn(
-    command: *const c_char,
-    argv: *mut *mut c_char,
-    maxprocs: c_int,
-    info: MPI_Info,
-    root: c_int,
-    comm: MPI_Comm,
-    intercomm: *mut MPI_Comm,
-    array_off_errcodes: *mut c_int,
-) -> c_int {
-    crate::stub("MPI_Comm_spawn")
-}
-
-pub unsafe fn MPI_Comm_spawn_multiple(
-    count: c_int,
-    array_of_commands: *mut *mut c_char,
-    array_of_argv: *mut *mut *mut c_char,
-    array_of_maxprocs: *const c_int,
-    array_of_info: *const MPI_Info,
-    root: c_int,
-    comm: MPI_Comm,
-    intercomm: *mut MPI_Comm,
-    array_of_errcodes: *mut c_int,
-) -> c_int {
-    crate::stub("MPI_Comm_spawn_multiple")
 }
 
 pub unsafe fn MPI_Errhandler_c2f(info: MPI_Errhandler) -> MPI_Fint {
@@ -262,22 +211,6 @@ pub unsafe fn MPI_Win_f2c(win: MPI_Fint) -> MPI_Win {
     crate::stub("MPI_Win_f2c")
 }
 
-pub fn RSMPI_ARGVS_NULL() -> *mut *mut *mut c_char {
-    crate::stub("RSMPI_ARGVS_NULL")
-}
-
-pub fn RSMPI_ARGVS_NULL_fn() -> *mut *mut *mut c_char {
-    crate::stub("RSMPI_ARGVS_NULL_fn")
-}
-
-pub fn RSMPI_ARGV_NULL() -> *mut *mut c_char {
-    crate::stub("RSMPI_ARGV_NULL")
-}
-
-pub fn RSMPI_ARGV_NULL_fn() -> *mut *mut c_char {
-    crate::stub("RSMPI_ARGV_NULL_fn")
-}
-
 pub fn RSMPI_COMBINER_F90_COMPLEX() -> c_int {
     crate::stub("RSMPI_COMBINER_F90_COMPLEX")
 }
@@ -340,14 +273,6 @@ pub fn RSMPI_DUP_FN() -> MPI_Copy_function {
 
 pub fn RSMPI_DUP_FN_fn() -> MPI_Copy_function {
     crate::stub("RSMPI_DUP_FN_fn")
-}
-
-pub fn RSMPI_ERRCODES_IGNORE() -> *mut c_int {
-    crate::stub("RSMPI_ERRCODES_IGNORE")
-}
-
-pub fn RSMPI_ERRCODES_IGNORE_fn() -> *mut c_int {
-    crate::stub("RSMPI_ERRCODES_IGNORE_fn")
 }
 
 pub fn RSMPI_F_STATUSES_IGNORE() -> *mut MPI_Fint {

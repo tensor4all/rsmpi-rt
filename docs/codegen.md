@@ -93,7 +93,17 @@ The inter-communicator calls (scenario `intercomm`) are generated entries of `OU
 (MPI-4.1 section 11.10.4 sets the handle to `MPI_COMM_NULL`, like `MPI_Comm_free`, which is a hand-written `hio` thunk
 from before the allowlist grew). `RSMPI_ROOT` is a per-family table value (`Consts::root`): the integer literal -3 in
 MPICH and -4 in Open MPI and in the standard ABI, with the header lines cited in the row of `consts.rs`.
-The spawn and connect/accept calls stay stubs.
+
+The dynamic-process calls (scenario `dynamic_processes`, MPI-4.1 sections 11.8.2, 11.8.3, 11.9 and 11.10.5) are
+`OUT_HANDLE_KINDS` entries for `MPI_Comm_spawn`, `MPI_Comm_accept`, `MPI_Comm_connect` and `MPI_Comm_join` (each only
+writes the new inter-communicator, `ho`; `MPI_Comm_join` may write `MPI_COMM_NULL`, which the copy-back passes on).
+`MPI_Comm_spawn_multiple` is hand-written in `functions.rs` because `array_of_info` is an array of `MPI_Info` handles: the
+MPICH arm narrows it into a scratch (`HandlesIn`, never written back), and only on the root, because the standard makes
+`count` and the arrays "significant only at root"; the other processes hand the library a scratch it is not to read. The
+pointer families pass the array through. `RSMPI_ARGV_NULL`, `RSMPI_ARGVS_NULL` and `RSMPI_ERRCODES_IGNORE` are the null
+pointer in MPICH, Open MPI and the standard ABI (header lines in `constants.rs`), so they are `RUST_ONLY` accessors like
+`RSMPI_BOTTOM` and the thunks substitute nothing. `MPI_Open_port`, `_Close_port`, `MPI_Comm_disconnect`,
+`MPI_Comm_get_parent` and `MPI_Comm_remote_size` were already thunks.
 
 The one-sided window core (scenario `rma_windows`) is `OUT_HANDLE_KINDS` entries only: `MPI_Win_create` and
 `MPI_Win_allocate` are `ho` (each only writes the new window, MPI-4.1 sections 12.2.1 and 12.2.2), `MPI_Win_free` is `hio`

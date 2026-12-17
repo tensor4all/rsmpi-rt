@@ -98,8 +98,9 @@ loaded family's own value (MPICH reads the contents of its exported `MPI_UNWEIGH
 `MPI_WEIGHTS_EMPTY` variables at load) and the thunks pass them through. `RSMPI_STATUS_IGNORE` and
 `RSMPI_STATUSES_IGNORE` stay the neutral null: the thunks translate them to the family's own sentinel (one
 value for both in every family). `RSMPI_BOTTOM` is the null pointer in every family and needs no library (scenario `derived_datatypes`
-sends a struct type with absolute displacements from it). `RSMPI_ERRCODES_IGNORE`, `RSMPI_ARGV_NULL`, `RSMPI_ARGVS_NULL` and the
-`RSMPI_F_*` status sentinels stay stubs until a test can reach them (`mpi-native-sys/gen/coverage.md` gives the reason of each).
+sends a struct type with absolute displacements from it). `RSMPI_ERRCODES_IGNORE`, `RSMPI_ARGV_NULL` and `RSMPI_ARGVS_NULL` are the null pointer in every family and need no
+library (scenario `dynamic_processes`). The `RSMPI_F_*` status sentinels stay stubs until a test can reach them
+(`mpi-native-sys/gen/coverage.md` gives the reason of each).
 `MPI_Recv`, `MPI_Probe`, `MPI_Mprobe`, `MPI_Improbe`, `MPI_Mrecv`, `MPI_Sendrecv` and `MPI_Sendrecv_replace` write an
 `MPI_Status` and need no request, so they are carried (scenario `status_out`): the thunk reads the library's status
 back into the neutral one. `MPI_Improbe` and `MPI_Mrecv` are hand-written (see `docs/codegen.md`).
@@ -125,8 +126,13 @@ that writes an `MPI_Status` or takes a request stays a stub: `MPI_Status_c2f`/`_
 not carried yet.
 Inter-communicators made from two intra-communicators are carried (scenario `intercomm`): `MPI_Intercomm_create`,
 `MPI_Intercomm_merge`, `MPI_Comm_remote_group`, `MPI_Comm_disconnect` and `RSMPI_ROOT`, the `root` argument of
-the sending process of an inter-communicator `MPI_Bcast`. The dynamic-process calls (`MPI_Comm_spawn`,
-`_spawn_multiple`, `_accept`, `_connect`, `_join`) stay stubs.
+the sending process of an inter-communicator `MPI_Bcast`. The dynamic-process calls `MPI_Comm_spawn`, `_spawn_multiple`, `_accept`, `_connect` and `_join` are carried (scenario
+`dynamic_processes`; `MPI_Comm_spawn_multiple` is hand-written because its `array_of_info` is an array of handles). The
+scenario launches children of the test binary, which initialise MPI through the native backend, and every child prints
+its own `ok` line, which `ci/run-native-scenarios.sh` requires. What a leg's library or launcher cannot do is declared in
+`.github/workflows/native.yml` (matrix comment), stated by the scenario on every rank and checked by the runner: the
+scenario is left out on one leg, `MPI_Open_port` and with it accept and connect on another, and
+`MPI_Comm_spawn_multiple` where `ci/examples-common.sh` skips the example of that name.
 The four `MPIX_Query_cuda_support`, `_hip_support`, `_rocm_support` and `_ze_support` extensions are carried as
 ordinary thunks (scenario `mpix_query`). A library need not export them, and one it lacks raises `UnsupportedMpiCall`
 with `reason: NotExported` at the call, as for any carried function; `ci/check-native-symbols.sh` leaves exactly
