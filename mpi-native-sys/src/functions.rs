@@ -1191,6 +1191,24 @@ pub unsafe fn MPI_Type_create_struct(
 /// call returned 0, like the generated constructors (`ho`). The command, argument and
 /// error-code arrays pass through in every family, with `RSMPI_ARGVS_NULL` and
 /// `RSMPI_ERRCODES_IGNORE` the null pointers they are.
+///
+/// # Safety
+///
+/// MPI must be initialized and not finalized. `comm` must be a live, non-null
+/// intra-communicator from the loaded MPI library (`MPI_COMM_WORLD` and `MPI_COMM_SELF`
+/// are valid); all its ranks must call collectively with the same valid `root`.
+///
+/// At root, `count` must be positive. The command, maxprocs and info arrays must each
+/// contain `count` readable entries: pointers to NUL-terminated command strings,
+/// nonnegative process counts, and live info handles from the same library (or
+/// `MPI_INFO_NULL`), respectively. `array_of_argv` must be `MPI_ARGVS_NULL` or point
+/// to `count` readable argv pointers, each pointing to a null-terminated array of
+/// pointers to NUL-terminated strings. All root inputs must remain valid until return.
+///
+/// On every rank, `intercomm` must point to writable storage for one `MPI_Comm`.
+/// Unless `array_of_errcodes` is `MPI_ERRCODES_IGNORE`, it must point to writable
+/// storage for the sum of the requested process counts in `c_int` entries. Both
+/// outputs must be suitably aligned, nonoverlapping, and valid until return.
 pub unsafe fn MPI_Comm_spawn_multiple(
     count: c_int,
     array_of_commands: *mut *mut c_char,

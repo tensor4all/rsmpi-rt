@@ -287,6 +287,7 @@ fn main() {
         );
         watchdog.disarm();
         if ok {
+            // SAFETY: MPI is initialized, and the child has completed its MPI work.
             unsafe { check(ffi::MPI_Finalize(), "MPI_Finalize") };
             std::process::exit(0);
         }
@@ -6830,12 +6831,14 @@ impl DynKind {
 
 fn dyn_comm_size(comm: ffi::MPI_Comm) -> c_int {
     let mut n = -1;
+    // SAFETY: Callers supply a live communicator and `n` is writable for one c_int.
     check(unsafe { ffi::MPI_Comm_size(comm, &mut n) }, "MPI_Comm_size");
     n
 }
 
 fn dyn_comm_rank(comm: ffi::MPI_Comm) -> c_int {
     let mut n = -1;
+    // SAFETY: `comm` is live and `n` is writable for one c_int.
     check(unsafe { ffi::MPI_Comm_rank(comm, &mut n) }, "MPI_Comm_rank");
     n
 }
@@ -6843,6 +6846,7 @@ fn dyn_comm_rank(comm: ffi::MPI_Comm) -> c_int {
 fn dyn_remote_size(comm: ffi::MPI_Comm) -> c_int {
     let mut n = -1;
     check(
+        // SAFETY: `comm` is a live inter-communicator and `n` is a writable c_int.
         unsafe { ffi::MPI_Comm_remote_size(comm, &mut n) },
         "MPI_Comm_remote_size",
     );
@@ -6852,6 +6856,7 @@ fn dyn_remote_size(comm: ffi::MPI_Comm) -> c_int {
 fn dyn_is_inter(comm: ffi::MPI_Comm) -> bool {
     let mut flag = -1;
     check(
+        // SAFETY: `comm` is live and `flag` is a writable c_int.
         unsafe { ffi::MPI_Comm_test_inter(comm, &mut flag) },
         "MPI_Comm_test_inter",
     );
@@ -6862,6 +6867,8 @@ fn dyn_is_inter(comm: ffi::MPI_Comm) -> bool {
 /// the **other** group (MPI-4.1 section 6.9.2).
 fn dyn_inter_allreduce(inter: ffi::MPI_Comm, send: &[i32], op: ffi::MPI_Op) -> Vec<i32> {
     let mut recv = vec![i32::MIN; send.len()];
+    // SAFETY: Both groups call on the live inter-communicator with matching counts and
+    // an i32-compatible operation. The separate buffers each hold that many i32s.
     check(
         unsafe {
             ffi::MPI_Allreduce(
@@ -6880,6 +6887,7 @@ fn dyn_inter_allreduce(inter: ffi::MPI_Comm, send: &[i32], op: ffi::MPI_Op) -> V
 
 /// `MPI_Comm_disconnect`, then the handle is `MPI_COMM_NULL` (MPI-4.1 section 11.10.4).
 fn dyn_disconnect(inter: &mut ffi::MPI_Comm, what: &str) {
+    // SAFETY: Both groups disconnect the live handle, and `inter` is writable.
     check(unsafe { ffi::MPI_Comm_disconnect(inter) }, what);
     assert_eq!(
         *inter,
@@ -6975,6 +6983,9 @@ fn dyn_step_spawn(comm: &SimpleCommunicator, with_args: bool) {
     let mut argv: [*mut c_char; 2] = [tag.as_ptr() as *mut c_char, ptr::null_mut()];
     let mut errcodes = vec![DYN_ERRCODE_SENTINEL; DYN_SPAWN_CHILDREN as usize];
     let mut inter = ffi::RSMPI_COMM_NULL();
+    // SAFETY: All ranks call on the live `comm` with root 0. The NUL-terminated strings
+    // and null-terminated argv stay live through the call. `inter` holds one handle and
+    // errcodes holds one writable entry per requested child when not using the sentinel.
     let rc = unsafe {
         ffi::MPI_Comm_spawn(
             exe.as_ptr(),
@@ -7029,16 +7040,21 @@ fn dyn_step_spawn_multiple(comm: &SimpleCommunicator, with_args: bool) {
     );
     let mut created = ffi::RSMPI_INFO_NULL();
     check(
+        // SAFETY: MPI is initialized and `created` is writable for one info handle.
         unsafe { ffi::MPI_Info_create(&mut created) },
         "MPI_Info_create",
     );
     check(
+        // SAFETY: `created` is live and both C strings remain valid through the call.
         unsafe { ffi::MPI_Info_set(created, key.as_ptr(), value.as_ptr()) },
         "MPI_Info_set",
     );
     let infos = [ffi::RSMPI_INFO_NULL(), created];
     let mut errcodes = vec![DYN_ERRCODE_SENTINEL; DynKind::Multiple.children() as usize];
     let mut inter = ffi::RSMPI_COMM_NULL();
+    // SAFETY: All ranks call on the live `comm` with root 0. Each input array has two
+    // entries; the C strings, null-terminated argv lists and info handles remain live.
+    // `inter` holds one handle and, unless ignored, errcodes holds one entry per child.
     let rc = unsafe {
         ffi::MPI_Comm_spawn_multiple(
             2,
@@ -7061,6 +7077,7 @@ fn dyn_step_spawn_multiple(comm: &SimpleCommunicator, with_args: bool) {
         )
     };
     // The info was only an argument: free it before any check can leave this function.
+    // SAFETY: `created` owns a live info handle and can be overwritten with INFO_NULL.
     check(unsafe { ffi::MPI_Info_free(&mut created) }, "MPI_Info_free");
     assert_eq!(
         created,
@@ -7088,6 +7105,7 @@ fn dyn_step_accept_connect(comm: &SimpleCommunicator) {
     let mut half = ffi::RSMPI_COMM_NULL();
     check(
         unsafe {
+            // SAFETY: All ranks split the live communicator; `half` is writable.
             ffi::MPI_Comm_split(comm.as_raw(), if in_first { 0 } else { 1 }, rank, &mut half)
         },
         "MPI_Comm_split into two halves",
@@ -7112,6 +7130,8 @@ fn dyn_step_accept_connect(comm: &SimpleCommunicator) {
     let mut port = vec![0 as c_char; DYN_PORT_NAME_BYTES];
     if rank == 0 {
         check(
+            // SAFETY: MPI is initialized and `port` holds at least MPI_MAX_PORT_NAME
+            // writable bytes for the supported families.
             unsafe { ffi::MPI_Open_port(ffi::RSMPI_INFO_NULL(), port.as_mut_ptr()) },
             "MPI_Open_port",
         );
@@ -7124,6 +7144,7 @@ fn dyn_step_accept_connect(comm: &SimpleCommunicator) {
         check(
             unsafe {
                 ffi::MPI_Send(
+                    // SAFETY: The live `port` buffer contains the full MPI_CHAR count.
                     port.as_ptr().cast(),
                     DYN_PORT_NAME_BYTES as c_int,
                     ffi::RSMPI_CHAR(),
@@ -7138,6 +7159,7 @@ fn dyn_step_accept_connect(comm: &SimpleCommunicator) {
         check(
             unsafe {
                 ffi::MPI_Recv(
+                    // SAFETY: The live `port` buffer is writable for the full MPI_CHAR count.
                     port.as_mut_ptr().cast(),
                     DYN_PORT_NAME_BYTES as c_int,
                     ffi::RSMPI_CHAR(),
@@ -7155,6 +7177,8 @@ fn dyn_step_accept_connect(comm: &SimpleCommunicator) {
     if in_first {
         check(
             unsafe {
+                // SAFETY: `half` is live, its root has the open NUL-terminated port
+                // name, and `inter` is writable on every rank.
                 ffi::MPI_Comm_accept(port.as_ptr(), ffi::RSMPI_INFO_NULL(), 0, half, &mut inter)
             },
             "MPI_Comm_accept",
@@ -7162,6 +7186,8 @@ fn dyn_step_accept_connect(comm: &SimpleCommunicator) {
     } else {
         check(
             unsafe {
+                // SAFETY: `half` is live, its root received the open NUL-terminated
+                // port name, and `inter` is writable on every rank.
                 ffi::MPI_Comm_connect(port.as_ptr(), ffi::RSMPI_INFO_NULL(), 0, half, &mut inter)
             },
             "MPI_Comm_connect",
@@ -7203,10 +7229,12 @@ fn dyn_step_accept_connect(comm: &SimpleCommunicator) {
     dyn_disconnect(&mut inter, "C: MPI_Comm_disconnect");
     if rank == 0 {
         check(
+            // SAFETY: `port` still holds the NUL-terminated name opened by this rank.
             unsafe { ffi::MPI_Close_port(port.as_ptr()) },
             "MPI_Close_port",
         );
     }
+    // SAFETY: Each half frees its live split communicator using writable handle storage.
     check(unsafe { ffi::MPI_Comm_free(&mut half) }, "MPI_Comm_free");
     assert_eq!(
         half,
@@ -7238,6 +7266,7 @@ fn dyn_step_join(comm: &SimpleCommunicator) {
         check(
             unsafe {
                 ffi::MPI_Send(
+                    // SAFETY: `port` is readable for the one MPI_INT32_T being sent.
                     (&port as *const i32).cast(),
                     1,
                     ffi::RSMPI_INT32_T(),
@@ -7255,6 +7284,7 @@ fn dyn_step_join(comm: &SimpleCommunicator) {
         check(
             unsafe {
                 ffi::MPI_Recv(
+                    // SAFETY: `port` is writable for the one MPI_INT32_T being received.
                     (&mut port as *mut i32).cast(),
                     1,
                     ffi::RSMPI_INT32_T(),
@@ -7270,6 +7300,8 @@ fn dyn_step_join(comm: &SimpleCommunicator) {
             .expect("D: connect to rank 0")
     };
     let mut inter = ffi::RSMPI_COMM_NULL();
+    // SAFETY: Each rank owns its end of this connected TCP stream through the call.
+    // Neither side has sent application data on the socket, and `inter` is writable.
     let rc = unsafe { ffi::MPI_Comm_join(stream.as_raw_fd(), &mut inter) };
     check(rc, "MPI_Comm_join");
     assert_ne!(
@@ -7390,6 +7422,7 @@ fn dyn_child_main(parent: ffi::MPI_Comm, args: &[String]) -> bool {
             ffi::MPI_Comm_get_attr(
                 world,
                 ffi::RSMPI_APPNUM(),
+                // SAFETY: WORLD is live, and `value` and `flag` are writable outputs.
                 (&mut value as *mut *mut c_int).cast(),
                 &mut flag,
             )
@@ -7401,6 +7434,8 @@ fn dyn_child_main(parent: ffi::MPI_Comm, args: &[String]) -> bool {
         "MPI_APPNUM is set on a spawned process"
     );
     let appnum = if flag != 0 && !value.is_null() {
+        // SAFETY: A successful lookup with a set flag returns a pointer to an MPI-owned
+        // c_int for MPI_APPNUM; MPI is still initialized and WORLD is still live.
         unsafe { *value }
     } else {
         -1
