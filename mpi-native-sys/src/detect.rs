@@ -100,7 +100,7 @@ pub fn classify_version(s: &str) -> Row {
     }
     if s.starts_with("Intel") {
         // "Intel(R) MPI Library 2021.19.0 ..." and "... 2018 Update 3": the year, > 2014.
-        let year = after(s, "Library").and_then(|r| dotted(r)).map(|v| v.0);
+        let year = after(s, "Library").and_then(dotted).map(|v| v.0);
         return match year {
             Some(y) if y > 2014 => fam(Mpich),
             _ => rej(Reject::Unknown),
