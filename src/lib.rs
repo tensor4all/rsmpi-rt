@@ -104,7 +104,7 @@
 //!   - reductions/scans
 //!   - blocking and non-blocking variants
 //! - **Datatypes**: Bridging between Rust types and MPI basic types as well as custom MPI datatypes
-//! which can act as views into buffers.
+//!   which can act as views into buffers.
 //!
 //! Not supported (yet):
 //!
@@ -251,8 +251,8 @@ fn assert_mpi_success(rc: c_int, function: &str) {
 /// 1. we intend to remove this restriction at some point
 ///
 /// 2. we need to be able to return parse errors and it seems better to make a
-/// stable error type than to propagate raw types like ``std::ffi::NulError` in
-/// our public interface.
+///    stable error type than to propagate raw types like ``std::ffi::NulError` in
+///    our public interface.
 ///
 /// # Standard section(s)
 ///

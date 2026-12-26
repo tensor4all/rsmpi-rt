@@ -23,7 +23,7 @@
 //!
 //! - **3.7**: Nonblocking mode:
 //!   - Completion, `MPI_Waitall()`, `MPI_Waitsome()`,
-//!   `MPI_Testany()`, `MPI_Testall()`, `MPI_Testsome()`, `MPI_Request_get_status()`
+//!     `MPI_Testany()`, `MPI_Testall()`, `MPI_Testsome()`, `MPI_Request_get_status()`
 //! - **3.8**:
 //!   - Cancellation, `MPI_Test_cancelled()`
 
@@ -413,6 +413,11 @@ impl<'a, D: ?Sized, S: Scope<'a>> From<Request<'a, D, S>> for CancelGuard<'a, D,
 /// [`StaticScope`](struct.StaticScope.html) used internally by the `request` module.
 ///
 /// This trait is an implementation detail.  You shouldn’t have to use or implement this trait.
+///
+/// # Safety
+///
+/// Implementors must maintain the scope's request bookkeeping so that every request registered
+/// with the scope is unregistered before the scope ends.
 pub unsafe trait Scope<'a> {
     /// Registers a request with the scope.
     fn register(&self);
@@ -482,7 +487,7 @@ impl<'a> Drop for LocalScope<'a> {
     }
 }
 
-unsafe impl<'a, 'b> Scope<'a> for &'b LocalScope<'a> {
+unsafe impl<'a> Scope<'a> for &LocalScope<'a> {
     fn register(&self) {
         self.num_requests.set(self.num_requests.get() + 1)
     }
@@ -833,6 +838,8 @@ impl<'a, D: ?Sized> RequestCollection<'a, D> {
     /// Test for the completion of all requests. Saved data used by the
     /// completed requests is stored in the result buffer.
     pub fn test_all(&mut self, result: &mut Vec<(usize, Status, &'a D)>) -> bool {
+        // MPI_Testall takes a c_int count; request counts fit the MPI count type.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
         let n = self.requests.len() as c_int;
         let mut flag = 0;
         unsafe {
@@ -1226,8 +1233,10 @@ mod tests {
     /// `wait_any` must accept requests whose buffer type is unsized, as `Request` does.
     #[test]
     fn wait_any_accepts_unsized_buffers() {
+        type WaitAnyFn<'a, D, S> = fn(&mut Vec<Request<'a, D, S>>) -> Option<(usize, Status)>;
+
         fn signature<'a, D: ?Sized + 'a, S: Scope<'a>>() {
-            let _: fn(&mut Vec<Request<'a, D, S>>) -> Option<(usize, Status)> = wait_any;
+            let _: WaitAnyFn<'a, D, S> = wait_any;
         }
         signature::<[u8], StaticScope>();
         signature::<str, StaticScope>();

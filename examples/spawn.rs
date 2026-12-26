@@ -8,7 +8,7 @@ fn main() -> Result<(), mpi::MpiError> {
     let world = universe.world();
 
     let merged = if let Some(parent) = world.parent() {
-        assert_eq!("from_parent", env::args().skip(1).next().unwrap());
+        assert_eq!("from_parent", env::args().nth(1).unwrap());
 
         parent.process_at_rank(0).send(&7i32);
 

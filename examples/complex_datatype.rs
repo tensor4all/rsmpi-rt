@@ -1,5 +1,4 @@
 #![deny(warnings)]
-#![allow(clippy::forget_copy)]
 
 use core::mem::offset_of;
 
@@ -64,7 +63,7 @@ fn main() {
 
     root_process.broadcast_into(&mut data);
 
-    assert_eq!(true, data.b);
+    assert!(data.b);
     assert_eq!([1, -2, 3, -4], data.ints);
     assert_eq!([-0.1, 0.1], data.tuple.0);
     assert_eq!(7, data.tuple.1);

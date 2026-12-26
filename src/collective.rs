@@ -7,7 +7,7 @@
 //! - **5.8**: All-to-all, `MPI_Alltoallw()`
 //! - **5.10**: Reduce-scatter, `MPI_Reduce_scatter()`
 //! - **5.12**: Nonblocking collective operations,
-//! `MPI_Ialltoallw()`, `MPI_Ireduce_scatter()`
+//!   `MPI_Ialltoallw()`, `MPI_Ireduce_scatter()`
 
 #[cfg(feature = "user-operations")]
 use std::mem;
@@ -76,10 +76,10 @@ pub trait CommunicatorCollectives: Communicator {
     /// # Standard section(s)
     ///
     /// 5.7
-    fn all_gather_into<S: ?Sized, R: ?Sized>(&self, sendbuf: &S, recvbuf: &mut R)
+    fn all_gather_into<S, R>(&self, sendbuf: &S, recvbuf: &mut R)
     where
-        S: Buffer,
-        R: BufferMut,
+        S: ?Sized + Buffer,
+        R: ?Sized + BufferMut,
     {
         unsafe {
             ffi::MPI_Allgather(
@@ -109,10 +109,10 @@ pub trait CommunicatorCollectives: Communicator {
     /// # Standard section(s)
     ///
     /// 5.7
-    fn all_gather_varcount_into<S: ?Sized, R: ?Sized>(&self, sendbuf: &S, recvbuf: &mut R)
+    fn all_gather_varcount_into<S, R>(&self, sendbuf: &S, recvbuf: &mut R)
     where
-        S: Buffer,
-        R: PartitionedBufferMut,
+        S: ?Sized + Buffer,
+        R: ?Sized + PartitionedBufferMut,
     {
         unsafe {
             ffi::MPI_Allgatherv(
@@ -139,10 +139,10 @@ pub trait CommunicatorCollectives: Communicator {
     /// # Standard section(s)
     ///
     /// 5.8
-    fn all_to_all_into<S: ?Sized, R: ?Sized>(&self, sendbuf: &S, recvbuf: &mut R)
+    fn all_to_all_into<S, R>(&self, sendbuf: &S, recvbuf: &mut R)
     where
-        S: Buffer,
-        R: BufferMut,
+        S: ?Sized + Buffer,
+        R: ?Sized + BufferMut,
     {
         let c_size = self.target_size();
         unsafe {
@@ -166,10 +166,10 @@ pub trait CommunicatorCollectives: Communicator {
     /// # Standard section(s)
     ///
     /// 5.8
-    fn all_to_all_varcount_into<S: ?Sized, R: ?Sized>(&self, sendbuf: &S, recvbuf: &mut R)
+    fn all_to_all_varcount_into<S, R>(&self, sendbuf: &S, recvbuf: &mut R)
     where
-        S: PartitionedBuffer,
-        R: PartitionedBufferMut,
+        S: ?Sized + PartitionedBuffer,
+        R: ?Sized + PartitionedBufferMut,
     {
         unsafe {
             ffi::MPI_Alltoallv(
@@ -196,10 +196,10 @@ pub trait CommunicatorCollectives: Communicator {
     /// # Standard section(s)
     ///
     /// 5.9.6
-    fn all_reduce_into<S: ?Sized, R: ?Sized, O>(&self, sendbuf: &S, recvbuf: &mut R, op: O)
+    fn all_reduce_into<S, R, O>(&self, sendbuf: &S, recvbuf: &mut R, op: O)
     where
-        S: Buffer,
-        R: BufferMut,
+        S: ?Sized + Buffer,
+        R: ?Sized + BufferMut,
         O: Operation,
     {
         unsafe {
@@ -225,14 +225,10 @@ pub trait CommunicatorCollectives: Communicator {
     /// # Standard section(s)
     ///
     /// 5.10.1
-    fn reduce_scatter_block_into<S: ?Sized, R: ?Sized, O>(
-        &self,
-        sendbuf: &S,
-        recvbuf: &mut R,
-        op: O,
-    ) where
-        S: Buffer,
-        R: BufferMut,
+    fn reduce_scatter_block_into<S, R, O>(&self, sendbuf: &S, recvbuf: &mut R, op: O)
+    where
+        S: ?Sized + Buffer,
+        R: ?Sized + BufferMut,
         O: Operation,
     {
         assert_eq!(recvbuf.count() * self.target_size(), sendbuf.count());
@@ -258,10 +254,10 @@ pub trait CommunicatorCollectives: Communicator {
     /// # Standard section(s)
     ///
     /// 5.11.1
-    fn scan_into<S: ?Sized, R: ?Sized, O>(&self, sendbuf: &S, recvbuf: &mut R, op: O)
+    fn scan_into<S, R, O>(&self, sendbuf: &S, recvbuf: &mut R, op: O)
     where
-        S: Buffer,
-        R: BufferMut,
+        S: ?Sized + Buffer,
+        R: ?Sized + BufferMut,
         O: Operation,
     {
         unsafe {
@@ -286,10 +282,10 @@ pub trait CommunicatorCollectives: Communicator {
     /// # Standard section(s)
     ///
     /// 5.11.2
-    fn exclusive_scan_into<S: ?Sized, R: ?Sized, O>(&self, sendbuf: &S, recvbuf: &mut R, op: O)
+    fn exclusive_scan_into<S, R, O>(&self, sendbuf: &S, recvbuf: &mut R, op: O)
     where
-        S: Buffer,
-        R: BufferMut,
+        S: ?Sized + Buffer,
+        R: ?Sized + BufferMut,
         O: Operation,
     {
         unsafe {
@@ -336,15 +332,15 @@ pub trait CommunicatorCollectives: Communicator {
     /// # Standard section(s)
     ///
     /// 5.12.5
-    fn immediate_all_gather_into<'a, S: ?Sized, R: ?Sized, Sc>(
+    fn immediate_all_gather_into<'a, S, R, Sc>(
         &self,
         scope: Sc,
         sendbuf: &'a S,
         recvbuf: &'a mut R,
     ) -> Request<'a, R, Sc>
     where
-        S: 'a + Buffer,
-        R: 'a + BufferMut,
+        S: ?Sized + 'a + Buffer,
+        R: ?Sized + 'a + BufferMut,
         Sc: Scope<'a>,
     {
         unsafe {
@@ -379,15 +375,15 @@ pub trait CommunicatorCollectives: Communicator {
     /// # Standard section(s)
     ///
     /// 5.12.5
-    fn immediate_all_gather_varcount_into<'a, S: ?Sized, R: ?Sized, Sc>(
+    fn immediate_all_gather_varcount_into<'a, S, R, Sc>(
         &self,
         scope: Sc,
         sendbuf: &'a S,
         recvbuf: &'a mut R,
     ) -> Request<'a, R, Sc>
     where
-        S: 'a + Buffer,
-        R: 'a + PartitionedBufferMut,
+        S: ?Sized + 'a + Buffer,
+        R: ?Sized + 'a + PartitionedBufferMut,
         Sc: Scope<'a>,
     {
         unsafe {
@@ -421,15 +417,15 @@ pub trait CommunicatorCollectives: Communicator {
     /// # Standard section(s)
     ///
     /// 5.12.6
-    fn immediate_all_to_all_into<'a, S: ?Sized, R: ?Sized, Sc>(
+    fn immediate_all_to_all_into<'a, S, R, Sc>(
         &self,
         scope: Sc,
         sendbuf: &'a S,
         recvbuf: &'a mut R,
     ) -> Request<'a, R, Sc>
     where
-        S: 'a + Buffer,
-        R: 'a + BufferMut,
+        S: ?Sized + 'a + Buffer,
+        R: ?Sized + 'a + BufferMut,
         Sc: Scope<'a>,
     {
         let c_size = self.target_size();
@@ -459,15 +455,15 @@ pub trait CommunicatorCollectives: Communicator {
     /// # Standard section(s)
     ///
     /// 5.12.6
-    fn immediate_all_to_all_varcount_into<'a, S: ?Sized, R: ?Sized, Sc>(
+    fn immediate_all_to_all_varcount_into<'a, S, R, Sc>(
         &self,
         scope: Sc,
         sendbuf: &'a S,
         recvbuf: &'a mut R,
     ) -> Request<'a, R, Sc>
     where
-        S: 'a + PartitionedBuffer,
-        R: 'a + PartitionedBufferMut,
+        S: ?Sized + 'a + PartitionedBuffer,
+        R: ?Sized + 'a + PartitionedBufferMut,
         Sc: Scope<'a>,
     {
         unsafe {
@@ -503,7 +499,7 @@ pub trait CommunicatorCollectives: Communicator {
     /// # Standard section(s)
     ///
     /// 5.12.8
-    fn immediate_all_reduce_into<'a, S: ?Sized, R: ?Sized, O, Sc>(
+    fn immediate_all_reduce_into<'a, S, R, O, Sc>(
         &self,
         scope: Sc,
         sendbuf: &'a S,
@@ -511,8 +507,8 @@ pub trait CommunicatorCollectives: Communicator {
         op: O,
     ) -> Request<'a, R, Sc>
     where
-        S: 'a + Buffer,
-        R: 'a + BufferMut,
+        S: ?Sized + 'a + Buffer,
+        R: ?Sized + 'a + BufferMut,
         O: 'a + Operation,
         Sc: Scope<'a>,
     {
@@ -547,7 +543,7 @@ pub trait CommunicatorCollectives: Communicator {
     /// # Standard section(s)
     ///
     /// 5.12.9
-    fn immediate_reduce_scatter_block_into<'a, S: ?Sized, R: ?Sized, O, Sc>(
+    fn immediate_reduce_scatter_block_into<'a, S, R, O, Sc>(
         &self,
         scope: Sc,
         sendbuf: &'a S,
@@ -555,8 +551,8 @@ pub trait CommunicatorCollectives: Communicator {
         op: O,
     ) -> Request<'a, R, Sc>
     where
-        S: 'a + Buffer,
-        R: 'a + BufferMut,
+        S: ?Sized + 'a + Buffer,
+        R: ?Sized + 'a + BufferMut,
         O: 'a + Operation,
         Sc: Scope<'a>,
     {
@@ -591,7 +587,7 @@ pub trait CommunicatorCollectives: Communicator {
     /// # Standard section(s)
     ///
     /// 5.12.11
-    fn immediate_scan_into<'a, S: ?Sized, R: ?Sized, O, Sc>(
+    fn immediate_scan_into<'a, S, R, O, Sc>(
         &self,
         scope: Sc,
         sendbuf: &'a S,
@@ -599,8 +595,8 @@ pub trait CommunicatorCollectives: Communicator {
         op: O,
     ) -> Request<'a, R, Sc>
     where
-        S: 'a + Buffer,
-        R: 'a + BufferMut,
+        S: ?Sized + 'a + Buffer,
+        R: ?Sized + 'a + BufferMut,
         O: 'a + Operation,
         Sc: Scope<'a>,
     {
@@ -634,7 +630,7 @@ pub trait CommunicatorCollectives: Communicator {
     /// # Standard section(s)
     ///
     /// 5.12.12
-    fn immediate_exclusive_scan_into<'a, S: ?Sized, R: ?Sized, O, Sc>(
+    fn immediate_exclusive_scan_into<'a, S, R, O, Sc>(
         &self,
         scope: Sc,
         sendbuf: &'a S,
@@ -642,8 +638,8 @@ pub trait CommunicatorCollectives: Communicator {
         op: O,
     ) -> Request<'a, R, Sc>
     where
-        S: 'a + Buffer,
-        R: 'a + BufferMut,
+        S: ?Sized + 'a + Buffer,
+        R: ?Sized + 'a + BufferMut,
         O: 'a + Operation,
         Sc: Scope<'a>,
     {
@@ -690,9 +686,9 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.4
-    fn broadcast_into<Buf: ?Sized>(&self, buffer: &mut Buf)
+    fn broadcast_into<Buf>(&self, buffer: &mut Buf)
     where
-        Buf: BufferMut,
+        Buf: ?Sized + BufferMut,
     {
         unsafe {
             ffi::MPI_Bcast(
@@ -721,9 +717,9 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.5
-    fn gather_into<S: ?Sized>(&self, sendbuf: &S)
+    fn gather_into<S>(&self, sendbuf: &S)
     where
-        S: Buffer,
+        S: ?Sized + Buffer,
     {
         assert_ne!(self.as_communicator().rank(), self.root_rank());
         unsafe {
@@ -756,10 +752,10 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.5
-    fn gather_into_root<S: ?Sized, R: ?Sized>(&self, sendbuf: &S, recvbuf: &mut R)
+    fn gather_into_root<S, R>(&self, sendbuf: &S, recvbuf: &mut R)
     where
-        S: Buffer,
-        R: BufferMut,
+        S: ?Sized + Buffer,
+        R: ?Sized + BufferMut,
     {
         assert_eq!(self.as_communicator().rank(), self.root_rank());
         unsafe {
@@ -794,9 +790,9 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.5
-    fn gather_varcount_into<S: ?Sized>(&self, sendbuf: &S)
+    fn gather_varcount_into<S>(&self, sendbuf: &S)
     where
-        S: Buffer,
+        S: ?Sized + Buffer,
     {
         assert_ne!(self.as_communicator().rank(), self.root_rank());
         unsafe {
@@ -831,10 +827,10 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.5
-    fn gather_varcount_into_root<S: ?Sized, R: ?Sized>(&self, sendbuf: &S, recvbuf: &mut R)
+    fn gather_varcount_into_root<S, R>(&self, sendbuf: &S, recvbuf: &mut R)
     where
-        S: Buffer,
-        R: PartitionedBufferMut,
+        S: ?Sized + Buffer,
+        R: ?Sized + PartitionedBufferMut,
     {
         assert_eq!(self.as_communicator().rank(), self.root_rank());
         unsafe {
@@ -868,9 +864,9 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.6
-    fn scatter_into<R: ?Sized>(&self, recvbuf: &mut R)
+    fn scatter_into<R>(&self, recvbuf: &mut R)
     where
-        R: BufferMut,
+        R: ?Sized + BufferMut,
     {
         assert_ne!(self.as_communicator().rank(), self.root_rank());
         unsafe {
@@ -903,10 +899,10 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.6
-    fn scatter_into_root<S: ?Sized, R: ?Sized>(&self, sendbuf: &S, recvbuf: &mut R)
+    fn scatter_into_root<S, R>(&self, sendbuf: &S, recvbuf: &mut R)
     where
-        S: Buffer,
-        R: BufferMut,
+        S: ?Sized + Buffer,
+        R: ?Sized + BufferMut,
     {
         assert_eq!(self.as_communicator().rank(), self.root_rank());
         let sendcount = sendbuf.count() / self.as_communicator().target_size();
@@ -941,9 +937,9 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.6
-    fn scatter_varcount_into<R: ?Sized>(&self, recvbuf: &mut R)
+    fn scatter_varcount_into<R>(&self, recvbuf: &mut R)
     where
-        R: BufferMut,
+        R: ?Sized + BufferMut,
     {
         assert_ne!(self.as_communicator().rank(), self.root_rank());
         unsafe {
@@ -978,10 +974,10 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.6
-    fn scatter_varcount_into_root<S: ?Sized, R: ?Sized>(&self, sendbuf: &S, recvbuf: &mut R)
+    fn scatter_varcount_into_root<S, R>(&self, sendbuf: &S, recvbuf: &mut R)
     where
-        S: PartitionedBuffer,
-        R: BufferMut,
+        S: ?Sized + PartitionedBuffer,
+        R: ?Sized + BufferMut,
     {
         assert_eq!(self.as_communicator().rank(), self.root_rank());
         unsafe {
@@ -1011,9 +1007,9 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.9.1
-    fn reduce_into<S: ?Sized, O>(&self, sendbuf: &S, op: O)
+    fn reduce_into<S, O>(&self, sendbuf: &S, op: O)
     where
-        S: Buffer,
+        S: ?Sized + Buffer,
         O: Operation,
     {
         assert_ne!(self.as_communicator().rank(), self.root_rank());
@@ -1042,10 +1038,10 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.9.1
-    fn reduce_into_root<S: ?Sized, R: ?Sized, O>(&self, sendbuf: &S, recvbuf: &mut R, op: O)
+    fn reduce_into_root<S, R, O>(&self, sendbuf: &S, recvbuf: &mut R, op: O)
     where
-        S: Buffer,
-        R: BufferMut,
+        S: ?Sized + Buffer,
+        R: ?Sized + BufferMut,
         O: Operation,
     {
         assert_eq!(self.as_communicator().rank(), self.root_rank());
@@ -1071,13 +1067,13 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.12.2
-    fn immediate_broadcast_into<'a, Buf: ?Sized, Sc>(
+    fn immediate_broadcast_into<'a, Buf, Sc>(
         &self,
         scope: Sc,
         buf: &'a mut Buf,
     ) -> Request<'a, Buf, Sc>
     where
-        Buf: 'a + BufferMut,
+        Buf: ?Sized + 'a + BufferMut,
         Sc: Scope<'a>,
     {
         unsafe {
@@ -1110,13 +1106,9 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.12.3
-    fn immediate_gather_into<'a, S: ?Sized, Sc>(
-        &self,
-        scope: Sc,
-        sendbuf: &'a S,
-    ) -> Request<'a, S, Sc>
+    fn immediate_gather_into<'a, S, Sc>(&self, scope: Sc, sendbuf: &'a S) -> Request<'a, S, Sc>
     where
-        S: 'a + Buffer,
+        S: ?Sized + 'a + Buffer,
         Sc: Scope<'a>,
     {
         assert_ne!(self.as_communicator().rank(), self.root_rank());
@@ -1153,15 +1145,15 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.12.3
-    fn immediate_gather_into_root<'a, S: ?Sized, R: ?Sized, Sc>(
+    fn immediate_gather_into_root<'a, S, R, Sc>(
         &self,
         scope: Sc,
         sendbuf: &'a S,
         recvbuf: &'a mut R,
     ) -> Request<'a, R, Sc>
     where
-        S: 'a + Buffer,
-        R: 'a + BufferMut,
+        S: ?Sized + 'a + Buffer,
+        R: ?Sized + 'a + BufferMut,
         Sc: Scope<'a>,
     {
         assert_eq!(self.as_communicator().rank(), self.root_rank());
@@ -1199,13 +1191,13 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.12.3
-    fn immediate_gather_varcount_into<'a, Sc, S: ?Sized>(
+    fn immediate_gather_varcount_into<'a, Sc, S>(
         &self,
         scope: Sc,
         sendbuf: &'a S,
     ) -> Request<'a, S, Sc>
     where
-        S: 'a + Buffer,
+        S: ?Sized + 'a + Buffer,
         Sc: Scope<'a>,
     {
         assert_ne!(self.as_communicator().rank(), self.root_rank());
@@ -1243,15 +1235,15 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.12.3
-    fn immediate_gather_varcount_into_root<'a, Sc, S: ?Sized, R: ?Sized>(
+    fn immediate_gather_varcount_into_root<'a, Sc, S, R>(
         &self,
         scope: Sc,
         sendbuf: &'a S,
         recvbuf: &'a mut R,
     ) -> Request<'a, R, Sc>
     where
-        S: 'a + Buffer,
-        R: 'a + PartitionedBufferMut,
+        S: ?Sized + 'a + Buffer,
+        R: ?Sized + 'a + PartitionedBufferMut,
         Sc: Scope<'a>,
     {
         assert_eq!(self.as_communicator().rank(), self.root_rank());
@@ -1289,13 +1281,9 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.12.4
-    fn immediate_scatter_into<'a, Sc, R: ?Sized>(
-        &self,
-        scope: Sc,
-        recvbuf: &'a mut R,
-    ) -> Request<'a, R, Sc>
+    fn immediate_scatter_into<'a, Sc, R>(&self, scope: Sc, recvbuf: &'a mut R) -> Request<'a, R, Sc>
     where
-        R: 'a + BufferMut,
+        R: ?Sized + 'a + BufferMut,
         Sc: Scope<'a>,
     {
         assert_ne!(self.as_communicator().rank(), self.root_rank());
@@ -1332,15 +1320,15 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.12.4
-    fn immediate_scatter_into_root<'a, Sc, S: ?Sized, R: ?Sized>(
+    fn immediate_scatter_into_root<'a, Sc, S, R>(
         &self,
         scope: Sc,
         sendbuf: &'a S,
         recvbuf: &'a mut R,
     ) -> Request<'a, R, Sc>
     where
-        S: 'a + Buffer,
-        R: 'a + BufferMut,
+        S: ?Sized + 'a + Buffer,
+        R: ?Sized + 'a + BufferMut,
         Sc: Scope<'a>,
     {
         assert_eq!(self.as_communicator().rank(), self.root_rank());
@@ -1378,13 +1366,13 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.12.4
-    fn immediate_scatter_varcount_into<'a, Sc, R: ?Sized>(
+    fn immediate_scatter_varcount_into<'a, Sc, R>(
         &self,
         scope: Sc,
         recvbuf: &'a mut R,
     ) -> Request<'a, R, Sc>
     where
-        R: 'a + BufferMut,
+        R: ?Sized + 'a + BufferMut,
         Sc: Scope<'a>,
     {
         assert_ne!(self.as_communicator().rank(), self.root_rank());
@@ -1422,15 +1410,15 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.12.4
-    fn immediate_scatter_varcount_into_root<'a, Sc, S: ?Sized, R: ?Sized>(
+    fn immediate_scatter_varcount_into_root<'a, Sc, S, R>(
         &self,
         scope: Sc,
         sendbuf: &'a S,
         recvbuf: &'a mut R,
     ) -> Request<'a, R, Sc>
     where
-        S: 'a + PartitionedBuffer,
-        R: 'a + BufferMut,
+        S: ?Sized + 'a + PartitionedBuffer,
+        R: ?Sized + 'a + BufferMut,
         Sc: Scope<'a>,
     {
         assert_eq!(self.as_communicator().rank(), self.root_rank());
@@ -1469,14 +1457,14 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.12.7
-    fn immediate_reduce_into<'a, Sc, S: ?Sized, O>(
+    fn immediate_reduce_into<'a, Sc, S, O>(
         &self,
         scope: Sc,
         sendbuf: &'a S,
         op: O,
     ) -> Request<'a, S, Sc>
     where
-        S: 'a + Buffer,
+        S: ?Sized + 'a + Buffer,
         O: 'a + Operation,
         Sc: Scope<'a>,
     {
@@ -1514,7 +1502,7 @@ pub trait Root: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 5.12.7
-    fn immediate_reduce_into_root<'a, Sc, S: ?Sized, R: ?Sized, O>(
+    fn immediate_reduce_into_root<'a, Sc, S, R, O>(
         &self,
         scope: Sc,
         sendbuf: &'a S,
@@ -1522,8 +1510,8 @@ pub trait Root: AsCommunicator {
         op: O,
     ) -> Request<'a, R, Sc>
     where
-        S: 'a + Buffer,
-        R: 'a + BufferMut,
+        S: ?Sized + 'a + Buffer,
+        R: ?Sized + 'a + BufferMut,
         O: 'a + Operation,
         Sc: Scope<'a>,
     {
@@ -1608,7 +1596,10 @@ pub trait Root: AsCommunicator {
             .filter(|&c| c != ffi::RSMPI_SUCCESS_fn())
             .count();
         if fails > 0 {
-            Err(MpiError::Spawn(Rank::try_from(fails).unwrap(), maxprocs))
+            Err(MpiError::Spawn(
+                Rank::try_from(fails).expect("spawned process count must fit in Rank"),
+                maxprocs,
+            ))
         } else {
             Ok(unsafe { InterCommunicator::from_raw(result) })
         }
@@ -1657,11 +1648,15 @@ pub trait Root: AsCommunicator {
 
         let mut result = ffi::RSMPI_COMM_NULL_fn();
         let sum_maxprocs: Rank = maxprocs.iter().sum();
-        let mut errcodes = vec![0; usize::try_from(sum_maxprocs).unwrap()];
+        let mut errcodes =
+            vec![0; usize::try_from(sum_maxprocs).expect("process count must fit in usize")];
 
         unsafe {
             ffi::MPI_Comm_spawn_multiple(
-                progs.len().value_as().unwrap(),
+                progs
+                    .len()
+                    .value_as()
+                    .expect("number of programs must fit in c_int"),
                 progp.as_mut_ptr(),
                 argvv.as_mut_ptr(),
                 maxprocs.as_ptr(),
@@ -1678,7 +1673,7 @@ pub trait Root: AsCommunicator {
             .count();
         if fails > 0 {
             Err(MpiError::Spawn(
-                Rank::try_from(fails).unwrap(),
+                Rank::try_from(fails).expect("failed process count must fit in Rank"),
                 sum_maxprocs,
             ))
         } else {
@@ -1913,7 +1908,7 @@ impl<'a> UserOperation<'a> {
                 ffi::MPI_Op_create(Some(*ffi_closure.instantiate_code_ptr()), commute as _, op)
             })
             .1;
-            mem::transmute(ffi_closure) // erase the lifetime
+            mem::transmute::<Closure<'_>, Closure<'_>>(ffi_closure) // erase the lifetime
         });
         UserOperation {
             op,
@@ -1971,7 +1966,7 @@ unsafe impl AsRaw for UnsafeUserOperation {
     }
 }
 
-impl<'a> Operation for &'a UnsafeUserOperation {}
+impl Operation for &UnsafeUserOperation {}
 
 /// A raw pointer to a function that can be used to define an `UnsafeUserOperation`.
 #[cfg(not(all(msmpi, target_arch = "x86")))]
@@ -2047,10 +2042,10 @@ impl UnsafeUserOperation {
 ///
 /// 5.9.7
 #[allow(clippy::needless_pass_by_value)]
-pub fn reduce_local_into<S: ?Sized, R: ?Sized, O>(inbuf: &S, inoutbuf: &mut R, op: O)
+pub fn reduce_local_into<S, R, O>(inbuf: &S, inoutbuf: &mut R, op: O)
 where
-    S: Buffer,
-    R: BufferMut,
+    S: ?Sized + Buffer,
+    R: ?Sized + BufferMut,
     O: Operation,
 {
     unsafe {

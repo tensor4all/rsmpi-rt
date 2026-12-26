@@ -6,6 +6,11 @@ pub mod traits {
 }
 
 /// A rust type than can identify as a raw value understood by the MPI C API.
+///
+/// # Safety
+///
+/// Implementors must ensure that `as_raw()` returns the raw MPI handle or value corresponding to
+/// `self`, and that `Raw` is the matching MPI C API type.
 pub unsafe trait AsRaw {
     /// The raw MPI C API type
     type Raw;
@@ -24,6 +29,12 @@ where
 }
 
 /// A rust type than can provide a mutable pointer to a raw value understood by the MPI C API.
+///
+/// # Safety
+///
+/// Implementors must ensure that `as_raw_mut()` returns a pointer that is valid for reads and
+/// writes of the raw value for the lifetime of the mutable borrow, and that modifying the raw
+/// value through it preserves the invariants of the type.
 pub unsafe trait AsRawMut: AsRaw {
     /// A mutable pointer to the raw value
     fn as_raw_mut(&mut self) -> *mut <Self as AsRaw>::Raw;
@@ -41,4 +52,10 @@ pub trait FromRaw: AsRaw {
 /// A marker trait that indicates the Rust type is exactly equivalent in representation to the Raw
 /// type, allowing slices of the type to be used with MPI APIs that accept arrays of its Raw MPI
 /// handle.
+///
+/// # Safety
+///
+/// Implementors must ensure that `Self` has the same layout and representation as
+/// `<Self as AsRaw>::Raw`, so that slices of `Self` can be reinterpreted as arrays of raw MPI
+/// handles.
 pub unsafe trait MatchesRaw: AsRaw {}

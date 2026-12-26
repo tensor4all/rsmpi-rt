@@ -79,8 +79,8 @@ impl CartesianCommunicator {
     /// # Parameters
     /// * `dims` - array of spatial extents for the cartesian space
     /// * `periods` - Must match length of `dims`. `periods[i]` indicates if axis i is periodic.
-    ///     i.e. if true, the element at `dims[i] - 1` in axis i is a neighbor of element 0 in axis
-    ///     i
+    ///   i.e. if true, the element at `dims[i] - 1` in axis i is a neighbor of element 0 in axis
+    ///   i
     /// * `coords` - `coords[i]` is the location offset in axis i of this rank
     ///
     /// # Standard section(s)
@@ -125,8 +125,8 @@ impl CartesianCommunicator {
     /// # Parameters
     /// * `dims` - array of spatial extents for the cartesian space
     /// * `periods` - Must match length of `dims`. `periods[i]` indicates if axis i is periodic.
-    ///     i.e. if true, the element at `dims[i] - 1` in axis i is a neighbor of element 0 in axis
-    ///     i
+    ///   i.e. if true, the element at `dims[i] - 1` in axis i is a neighbor of element 0 in axis
+    ///   i
     /// * `coords` - `coords[i]` is the location offset in axis i of this rank
     ///
     /// # Standard section(s)

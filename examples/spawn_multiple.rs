@@ -8,7 +8,7 @@ fn main() -> Result<(), mpi::MpiError> {
     let world = universe.world();
 
     if let Some(parent) = world.parent() {
-        let child_name = env::args().skip(1).next().unwrap();
+        let child_name = env::args().nth(1).unwrap();
         let appnum = universe.appnum().unwrap_or(-1);
         println!(
             "[{}/{}] {} ({}) has parent size {}, universe {:?}",
