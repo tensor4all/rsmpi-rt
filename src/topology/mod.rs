@@ -160,7 +160,7 @@ impl FromRaw for SimpleCommunicator {
     /// # Safety
     /// - `handle` must be a live MPI_Comm object.
     /// - `handle` must not be an inter-comm handle, an inter-comm parent handle, `MPI_COMM_WORLD`,
-    /// or `MPI_COMM_SELF`
+    ///   or `MPI_COMM_SELF`
     /// - `handle` must not be used after calling this function.
     unsafe fn from_raw(handle: <Self as AsRaw>::Raw) -> Self {
         let handle = sealed::CommunicatorHandle::simple_comm_from_raw(handle);
@@ -215,6 +215,10 @@ pub struct InterCommunicator(pub(crate) sealed::CommunicatorHandle);
 
 impl InterCommunicator {
     /// Construct an `InterCommunicator` from a raw handle
+    ///
+    /// # Safety
+    /// - `raw` must be a live MPI_Comm inter-communicator handle or `MPI_COMM_NULL`.
+    /// - `raw` must not be used after calling this function.
     pub unsafe fn try_from_raw(raw: MPI_Comm) -> Option<Self> {
         sealed::CommunicatorHandle::try_from_raw(raw).and_then(|handle| match handle {
             sealed::CommunicatorHandle::InterComm(_) => Some(InterCommunicator(handle)),
@@ -228,7 +232,7 @@ impl InterCommunicator {
     ///
     /// 6.6.1, See MPI_Comm_remote_size
     pub fn remote_size(&self) -> Rank {
-        let mut size = Rank::min_value();
+        let mut size = Rank::MIN;
         unsafe {
             ffi::MPI_Comm_remote_size(self.as_raw(), &mut size);
         }
@@ -629,8 +633,8 @@ pub trait Communicator: sealed::AsHandle {
     ///
     /// * `dims` - array of spatial extents for the cartesian space
     /// * `periods` - Must match length of `dims`. For `i` in 0 to `dims.len()`, `periods[i]` indicates if
-    ///     axis `i` is periodic. i.e. if `true`, the element at `dims[i] - 1` in axis `i` is a neighbor of
-    ///     element 0 in axis `i`
+    ///   axis `i` is periodic. i.e. if `true`, the element at `dims[i] - 1` in axis `i` is a neighbor of
+    ///   element 0 in axis `i`
     /// * `reorder` - If true, MPI may re-order ranks in the new communicator.
     ///
     /// # Standard section(s)
@@ -671,8 +675,8 @@ pub trait Communicator: sealed::AsHandle {
     ///
     /// * `dims` - array of spatial extents for the cartesian space
     /// * `periods` - Must match length of `dims`. For `i` in 0 to `dims.len()`, `periods[i]` indicates if
-    ///     axis `i` is periodic. i.e. if `true`, the element at `dims[i] - 1` in axis `i` is a neighbor of
-    ///     element 0 in axis `i`
+    ///   axis `i` is periodic. i.e. if `true`, the element at `dims[i] - 1` in axis `i` is a neighbor of
+    ///   element 0 in axis `i`
     ///
     /// # Standard section
     /// 7.5.8 (MPI_Cart_map)
@@ -787,6 +791,12 @@ pub trait Communicator: sealed::AsHandle {
     /// # Standard Sections
     ///
     /// 4.2, see MPI_Unpack
+    ///
+    /// # Safety
+    ///
+    /// `inbuf` must contain a valid packed representation of `outbuf`'s elements starting at
+    /// `position`, produced by `pack` or `pack_into` for the same datatype, and the unpacked bytes
+    /// must be a valid representation of `Buf`'s elements.
     unsafe fn unpack_into<Buf>(&self, inbuf: &[u8], outbuf: &mut Buf, position: Count) -> Count
     where
         Buf: ?Sized + BufferMut,
@@ -1320,7 +1330,7 @@ impl From<c_int> for GroupRelation {
 }
 
 unsafe fn comm_is_inter(raw_comm: MPI_Comm) -> bool {
-    let mut flag = c_int::min_value();
+    let mut flag = c_int::MIN;
     unsafe {
         ffi::MPI_Comm_test_inter(raw_comm, &mut flag);
     }

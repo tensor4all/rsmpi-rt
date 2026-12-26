@@ -11,7 +11,7 @@ fn main() {
     let next_rank = (rank + 1) % size;
     let previous_rank = (rank - 1 + size) % size;
 
-    let msg = vec![rank, 2 * rank, 4 * rank];
+    let msg = [rank, 2 * rank, 4 * rank];
     mpi::request::scope(|scope| {
         let _sreq = WaitGuard::from(
             world

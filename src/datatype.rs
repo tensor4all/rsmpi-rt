@@ -55,15 +55,15 @@
 //! - **4.1.3**: Subarray datatype constructors, `MPI_Type_create_subarray()`,
 //! - **4.1.4**: Distributed array datatype constructors, `MPI_Type_create_darray()`
 //! - **4.1.5**: Address and size functions, `MPI_Get_address()`, `MPI_Aint_add()`,
-//! `MPI_Aint_diff()`, `MPI_Type_size()`, `MPI_Type_size_x()`
+//!   `MPI_Aint_diff()`, `MPI_Type_size()`, `MPI_Type_size_x()`
 //! - **4.1.7**: Extent and bounds of datatypes: `MPI_Type_get_extent()`,
-//! `MPI_Type_get_extent_x()`, `MPI_Type_create_resized()`
+//!   `MPI_Type_get_extent_x()`, `MPI_Type_create_resized()`
 //! - **4.1.8**: True extent of datatypes, `MPI_Type_get_true_extent()`,
-//! `MPI_Type_get_true_extent_x()`
+//!   `MPI_Type_get_true_extent_x()`
 //! - **4.1.11**: `MPI_Get_elements()`, `MPI_Get_elements_x()`
 //! - **4.1.13**: Decoding a datatype, `MPI_Type_get_envelope()`, `MPI_Type_get_contents()`
 //! - **4.3**: Canonical pack and unpack, `MPI_Pack_external()`, `MPI_Unpack_external()`,
-//! `MPI_Pack_external_size()`
+//!   `MPI_Pack_external_size()`
 
 use std::{borrow::Borrow, marker::PhantomData, mem, os::raw::c_void, slice};
 
@@ -187,6 +187,12 @@ pub type SystemDatatype = DatatypeRef<'static>;
 ///     material_properties: [f64; 20],
 /// }
 /// ```
+///
+/// # Safety
+///
+/// Implementors must ensure that the memory layout of the Rust type is exactly described by the
+/// MPI datatype returned by [`equivalent_datatype`](Self::equivalent_datatype), so that MPI reads
+/// and writes the same bytes as the Rust type.
 pub unsafe trait Equivalence {
     /// The type of the equivalent MPI datatype (e.g. `SystemDatatype` or `UserDatatype`)
     type Out: Datatype;
@@ -788,6 +794,11 @@ where
 }
 
 /// Something that has an associated datatype
+///
+/// # Safety
+///
+/// Implementors must ensure that `as_datatype()` returns a datatype that accurately describes the
+/// memory of `self` and remains valid for the lifetime of the value.
 pub unsafe trait AsDatatype {
     /// The type of the associated MPI datatype (e.g. `SystemDatatype` or `UserDatatype`)
     type Out: Datatype;
@@ -854,7 +865,7 @@ pub mod internal {
         use crate::environment::UNIVERSE_STATE;
 
         // Take lock on UNIVERSE_STATE to prevent racing with mpi::init and mpi::finalize.
-        let universe_state = UNIVERSE_STATE.read().unwrap();
+        let universe_state = UNIVERSE_STATE.read().expect("UNIVERSE_STATE lock poisoned");
 
         if !crate::environment::is_initialized() {
             panic!(
@@ -908,6 +919,12 @@ pub mod internal {
 }
 
 /// A countable collection of things.
+///
+/// # Safety
+///
+/// Implementors must ensure that `count()` returns the exact number of elements of the associated
+/// datatype present in the memory region exposed through the type's `Pointer` or `PointerMut`
+/// implementation.
 pub unsafe trait Collection {
     /// How many things are in this collection.
     fn count(&self) -> Count;
@@ -956,6 +973,11 @@ where
 }
 
 /// Provides a pointer to the starting address in memory.
+///
+/// # Safety
+///
+/// Implementors must ensure that `pointer()` returns a pointer that is valid for reads of the
+/// buffer described by the implementing type for the lifetime of the borrow.
 pub unsafe trait Pointer {
     /// A pointer to the starting address in memory
     fn pointer(&self) -> *const c_void;
@@ -999,6 +1021,11 @@ where
 }
 
 /// Provides a mutable pointer to the starting address in memory.
+///
+/// # Safety
+///
+/// Implementors must ensure that `pointer_mut()` returns a pointer that is valid for reads and
+/// writes of the buffer described by the implementing type for the lifetime of the mutable borrow.
 pub unsafe trait PointerMut {
     /// A mutable pointer to the starting address in memory
     fn pointer_mut(&mut self) -> *mut c_void;
@@ -1043,6 +1070,11 @@ where
 
 /// A buffer is a region in memory that starts at `pointer()` and contains `count()` copies of
 /// `as_datatype()`.
+///
+/// # Safety
+///
+/// Implementors must ensure that `pointer()`, `count()`, and `as_datatype()` together describe a
+/// valid memory region that MPI may read.
 pub unsafe trait Buffer: Pointer + Collection + AsDatatype {}
 unsafe impl<T> Buffer for T where T: Equivalence {}
 unsafe impl<T> Buffer for [T] where T: Equivalence {}
@@ -1051,6 +1083,11 @@ unsafe impl<T, const D: usize> Buffer for [T; D] where T: Equivalence {}
 
 /// A mutable buffer is a region in memory that starts at `pointer_mut()` and contains `count()`
 /// copies of `as_datatype()`.
+///
+/// # Safety
+///
+/// Implementors must ensure that `pointer_mut()`, `count()`, and `as_datatype()` together describe
+/// a valid memory region that MPI may read and write.
 pub unsafe trait BufferMut: PointerMut + Collection + AsDatatype {}
 unsafe impl<T> BufferMut for T where T: Equivalence {}
 unsafe impl<T> BufferMut for [T] where T: Equivalence {}

@@ -38,8 +38,8 @@ fn main() {
     let xrank = coords[0];
     let yrank = coords[1];
 
-    assert!(0 <= xrank && xrank < 2);
-    assert!(0 <= yrank && yrank < 2);
+    assert!((0..2).contains(&xrank));
+    assert!((0..2).contains(&yrank));
 
     // Every coordinate of the grid is valid, coordinate 0 of the non-periodic dimension included;
     // the coordinates of each rank map back to that rank.

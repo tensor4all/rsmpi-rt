@@ -9,7 +9,7 @@
 //! - **3.2.6**: `MPI_STATUS_IGNORE`
 //! - **3.6**: Buffer usage, `MPI_Buffer_attach()`, `MPI_Buffer_detach()`
 //! - **3.9**: Persistent requests, `MPI_Send_init()`, `MPI_Bsend_init()`, `MPI_Ssend_init()`,
-//! `MPI_Rsend_init()`, `MPI_Recv_init()`, `MPI_Start()`, `MPI_Startall()`
+//!   `MPI_Rsend_init()`, `MPI_Recv_init()`, `MPI_Start()`, `MPI_Startall()`
 
 use std::{
     alloc::{self, Layout},
@@ -45,12 +45,17 @@ pub mod traits {
 /// # Examples
 ///
 /// - A `Process` used as a source for a receive operation will receive data only from the
-/// identified process.
+///   identified process.
 /// - A communicator can also be used as a source via the `AnyProcess` identifier.
 ///
 /// # Standard section(s)
 ///
 /// 3.2.3
+///
+/// # Safety
+///
+/// Implementors must ensure that `source_rank()` returns a rank that is valid for the communicator
+/// returned by `as_communicator()`, or the MPI any-source sentinel.
 pub unsafe trait Source: AsCommunicator {
     /// `Rank` that identifies the source
     fn source_rank(&self) -> Rank;
@@ -207,9 +212,9 @@ pub unsafe trait Source: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 3.2.4
-    fn receive_into_with_tag<Buf: ?Sized>(&self, buf: &mut Buf, tag: Tag) -> Status
+    fn receive_into_with_tag<Buf>(&self, buf: &mut Buf, tag: Tag) -> Status
     where
-        Buf: BufferMut,
+        Buf: ?Sized + BufferMut,
     {
         unsafe {
             Status(
@@ -236,9 +241,9 @@ pub unsafe trait Source: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 3.2.4
-    fn receive_into<Buf: ?Sized>(&self, buf: &mut Buf) -> Status
+    fn receive_into<Buf>(&self, buf: &mut Buf) -> Status
     where
-        Buf: BufferMut,
+        Buf: ?Sized + BufferMut,
     {
         self.receive_into_with_tag(buf, ffi::RSMPI_ANY_TAG_fn())
     }
@@ -283,14 +288,14 @@ pub unsafe trait Source: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 3.7.2
-    fn immediate_receive_into_with_tag<'a, Sc, Buf: ?Sized>(
+    fn immediate_receive_into_with_tag<'a, Sc, Buf>(
         &self,
         scope: Sc,
         buf: &'a mut Buf,
         tag: Tag,
     ) -> Request<'a, Buf, Sc>
     where
-        Buf: 'a + BufferMut,
+        Buf: ?Sized + 'a + BufferMut,
         Sc: Scope<'a>,
     {
         unsafe {
@@ -323,13 +328,13 @@ pub unsafe trait Source: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 3.7.2
-    fn immediate_receive_into<'a, Sc, Buf: ?Sized>(
+    fn immediate_receive_into<'a, Sc, Buf>(
         &self,
         scope: Sc,
         buf: &'a mut Buf,
     ) -> Request<'a, Buf, Sc>
     where
-        Buf: 'a + BufferMut,
+        Buf: ?Sized + 'a + BufferMut,
         Sc: Scope<'a>,
     {
         self.immediate_receive_into_with_tag(scope, buf, ffi::RSMPI_ANY_TAG_fn())
@@ -503,9 +508,9 @@ pub trait Destination: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 3.2.1
-    fn send_with_tag<Buf: ?Sized>(&self, buf: &Buf, tag: Tag)
+    fn send_with_tag<Buf>(&self, buf: &Buf, tag: Tag)
     where
-        Buf: Buffer,
+        Buf: ?Sized + Buffer,
     {
         unsafe {
             ffi::MPI_Send(
@@ -540,9 +545,9 @@ pub trait Destination: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 3.2.1
-    fn send<Buf: ?Sized>(&self, buf: &Buf)
+    fn send<Buf>(&self, buf: &Buf)
     where
-        Buf: Buffer,
+        Buf: ?Sized + Buffer,
     {
         self.send_with_tag(buf, Tag::default())
     }
@@ -554,9 +559,9 @@ pub trait Destination: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 3.4
-    fn buffered_send_with_tag<Buf: ?Sized>(&self, buf: &Buf, tag: Tag)
+    fn buffered_send_with_tag<Buf>(&self, buf: &Buf, tag: Tag)
     where
-        Buf: Buffer,
+        Buf: ?Sized + Buffer,
     {
         unsafe {
             ffi::MPI_Bsend(
@@ -577,9 +582,9 @@ pub trait Destination: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 3.4
-    fn buffered_send<Buf: ?Sized>(&self, buf: &Buf)
+    fn buffered_send<Buf>(&self, buf: &Buf)
     where
-        Buf: Buffer,
+        Buf: ?Sized + Buffer,
     {
         self.buffered_send_with_tag(buf, Tag::default())
     }
@@ -593,9 +598,9 @@ pub trait Destination: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 3.4
-    fn synchronous_send_with_tag<Buf: ?Sized>(&self, buf: &Buf, tag: Tag)
+    fn synchronous_send_with_tag<Buf>(&self, buf: &Buf, tag: Tag)
     where
-        Buf: Buffer,
+        Buf: ?Sized + Buffer,
     {
         unsafe {
             ffi::MPI_Ssend(
@@ -618,9 +623,9 @@ pub trait Destination: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 3.4
-    fn synchronous_send<Buf: ?Sized>(&self, buf: &Buf)
+    fn synchronous_send<Buf>(&self, buf: &Buf)
     where
-        Buf: Buffer,
+        Buf: ?Sized + Buffer,
     {
         self.synchronous_send_with_tag(buf, Tag::default())
     }
@@ -651,9 +656,9 @@ pub trait Destination: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 3.4
-    unsafe fn ready_send_with_tag<Buf: ?Sized>(&self, buf: &Buf, tag: Tag)
+    unsafe fn ready_send_with_tag<Buf>(&self, buf: &Buf, tag: Tag)
     where
-        Buf: Buffer,
+        Buf: ?Sized + Buffer,
     {
         unsafe {
             ffi::MPI_Rsend(
@@ -693,9 +698,9 @@ pub trait Destination: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 3.4
-    unsafe fn ready_send<Buf: ?Sized>(&self, buf: &Buf)
+    unsafe fn ready_send<Buf>(&self, buf: &Buf)
     where
-        Buf: Buffer,
+        Buf: ?Sized + Buffer,
     {
         self.ready_send_with_tag(buf, Tag::default())
     }
@@ -707,14 +712,14 @@ pub trait Destination: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 3.7.2
-    fn immediate_send_with_tag<'a, Sc, Buf: ?Sized>(
+    fn immediate_send_with_tag<'a, Sc, Buf>(
         &self,
         scope: Sc,
         buf: &'a Buf,
         tag: Tag,
     ) -> Request<'a, Buf, Sc>
     where
-        Buf: 'a + Buffer,
+        Buf: ?Sized + 'a + Buffer,
         Sc: Scope<'a>,
     {
         unsafe {
@@ -747,9 +752,9 @@ pub trait Destination: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 3.7.2
-    fn immediate_send<'a, Sc, Buf: ?Sized>(&self, scope: Sc, buf: &'a Buf) -> Request<'a, Buf, Sc>
+    fn immediate_send<'a, Sc, Buf>(&self, scope: Sc, buf: &'a Buf) -> Request<'a, Buf, Sc>
     where
-        Buf: 'a + Buffer,
+        Buf: ?Sized + 'a + Buffer,
         Sc: Scope<'a>,
     {
         self.immediate_send_with_tag(scope, buf, Tag::default())
@@ -762,14 +767,14 @@ pub trait Destination: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 3.7.2
-    fn immediate_buffered_send_with_tag<'a, Sc, Buf: ?Sized>(
+    fn immediate_buffered_send_with_tag<'a, Sc, Buf>(
         &self,
         scope: Sc,
         buf: &'a Buf,
         tag: Tag,
     ) -> Request<'a, Buf, Sc>
     where
-        Buf: 'a + Buffer,
+        Buf: ?Sized + 'a + Buffer,
         Sc: Scope<'a>,
     {
         unsafe {
@@ -799,13 +804,9 @@ pub trait Destination: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 3.7.2
-    fn immediate_buffered_send<'a, Sc, Buf: ?Sized>(
-        &self,
-        scope: Sc,
-        buf: &'a Buf,
-    ) -> Request<'a, Buf, Sc>
+    fn immediate_buffered_send<'a, Sc, Buf>(&self, scope: Sc, buf: &'a Buf) -> Request<'a, Buf, Sc>
     where
-        Buf: 'a + Buffer,
+        Buf: ?Sized + 'a + Buffer,
         Sc: Scope<'a>,
     {
         self.immediate_buffered_send_with_tag(scope, buf, Tag::default())
@@ -818,14 +819,14 @@ pub trait Destination: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 3.7.2
-    fn immediate_synchronous_send_with_tag<'a, Sc, Buf: ?Sized>(
+    fn immediate_synchronous_send_with_tag<'a, Sc, Buf>(
         &self,
         scope: Sc,
         buf: &'a Buf,
         tag: Tag,
     ) -> Request<'a, Buf, Sc>
     where
-        Buf: 'a + Buffer,
+        Buf: ?Sized + 'a + Buffer,
         Sc: Scope<'a>,
     {
         unsafe {
@@ -855,13 +856,13 @@ pub trait Destination: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 3.7.2
-    fn immediate_synchronous_send<'a, Sc, Buf: ?Sized>(
+    fn immediate_synchronous_send<'a, Sc, Buf>(
         &self,
         scope: Sc,
         buf: &'a Buf,
     ) -> Request<'a, Buf, Sc>
     where
-        Buf: 'a + Buffer,
+        Buf: ?Sized + 'a + Buffer,
         Sc: Scope<'a>,
     {
         self.immediate_synchronous_send_with_tag(scope, buf, Tag::default())
@@ -893,14 +894,14 @@ pub trait Destination: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 3.4, 3.7.2
-    unsafe fn immediate_ready_send_with_tag<'a, Sc, Buf: ?Sized>(
+    unsafe fn immediate_ready_send_with_tag<'a, Sc, Buf>(
         &self,
         scope: Sc,
         buf: &'a Buf,
         tag: Tag,
     ) -> Request<'a, Buf, Sc>
     where
-        Buf: 'a + Buffer,
+        Buf: ?Sized + 'a + Buffer,
         Sc: Scope<'a>,
     {
         unsafe {
@@ -953,13 +954,13 @@ pub trait Destination: AsCommunicator {
     /// # Standard section(s)
     ///
     /// 3.4, 3.7.2
-    unsafe fn immediate_ready_send<'a, Sc, Buf: ?Sized>(
+    unsafe fn immediate_ready_send<'a, Sc, Buf>(
         &self,
         scope: Sc,
         buf: &'a Buf,
     ) -> Request<'a, Buf, Sc>
     where
-        Buf: 'a + Buffer,
+        Buf: ?Sized + 'a + Buffer,
         Sc: Scope<'a>,
     {
         self.immediate_ready_send_with_tag(scope, buf, Tag::default())
@@ -1066,17 +1067,17 @@ impl Message {
     /// # Standard section(s)
     ///
     /// 3.8.3
-    pub fn matched_receive_into<Buf: ?Sized>(self, buf: &mut Buf) -> Status
+    pub fn matched_receive_into<Buf>(self, buf: &mut Buf) -> Status
     where
-        Buf: BufferMut,
+        Buf: ?Sized + BufferMut,
     {
         self.matched_receive_into_with_code(buf).1
     }
 
     /// `matched_receive_into` that also returns the return code of `MPI_Mrecv`.
-    fn matched_receive_into_with_code<Buf: ?Sized>(mut self, buf: &mut Buf) -> (c_int, Status)
+    fn matched_receive_into_with_code<Buf>(mut self, buf: &mut Buf) -> (c_int, Status)
     where
-        Buf: BufferMut,
+        Buf: ?Sized + BufferMut,
     {
         let (rc, status);
         unsafe {
@@ -1101,13 +1102,13 @@ impl Message {
     /// # Standard section(s)
     ///
     /// 3.8.3
-    pub fn immediate_matched_receive_into<'a, Sc, Buf: ?Sized + 'a>(
+    pub fn immediate_matched_receive_into<'a, Sc, Buf>(
         mut self,
         scope: Sc,
         buf: &'a mut Buf,
     ) -> Request<'a, Buf, Sc>
     where
-        Buf: BufferMut,
+        Buf: ?Sized + 'a + BufferMut,
         Sc: Scope<'a>,
     {
         unsafe {
@@ -1192,7 +1193,7 @@ impl MatchedReceiveVec for (Message, Status) {
         // The elements are read only after MPI reports success.
         assert_mpi_success(rc, "MPI_Mrecv");
 
-        let res = unsafe { transmute(res) };
+        let res = unsafe { transmute::<Vec<UninitMsg<Msg>>, Vec<Msg>>(res) };
 
         (res, status)
     }
@@ -1280,7 +1281,7 @@ where
 /// # Standard section(s)
 ///
 /// 3.10
-pub fn send_receive_into_with_tags<M: ?Sized, D, B: ?Sized, S>(
+pub fn send_receive_into_with_tags<M, D, B, S>(
     msg: &M,
     destination: &D,
     sendtag: Tag,
@@ -1289,9 +1290,9 @@ pub fn send_receive_into_with_tags<M: ?Sized, D, B: ?Sized, S>(
     receivetag: Tag,
 ) -> Status
 where
-    M: Buffer,
+    M: ?Sized + Buffer,
     D: Destination,
-    B: BufferMut,
+    B: ?Sized + BufferMut,
     S: Source,
 {
     assert_eq!(
@@ -1330,16 +1331,11 @@ where
 /// # Standard section(s)
 ///
 /// 3.10
-pub fn send_receive_into<M: ?Sized, D, B: ?Sized, S>(
-    msg: &M,
-    destination: &D,
-    buf: &mut B,
-    source: &S,
-) -> Status
+pub fn send_receive_into<M, D, B, S>(msg: &M, destination: &D, buf: &mut B, source: &S) -> Status
 where
-    M: Buffer,
+    M: ?Sized + Buffer,
     D: Destination,
-    B: BufferMut,
+    B: ?Sized + BufferMut,
     S: Source,
 {
     send_receive_into_with_tags(
@@ -1359,7 +1355,7 @@ where
 /// # Standard section(s)
 ///
 /// 3.10
-pub fn send_receive_replace_into_with_tags<B: ?Sized, D, S>(
+pub fn send_receive_replace_into_with_tags<B, D, S>(
     buf: &mut B,
     destination: &D,
     sendtag: Tag,
@@ -1367,7 +1363,7 @@ pub fn send_receive_replace_into_with_tags<B: ?Sized, D, S>(
     receivetag: Tag,
 ) -> Status
 where
-    B: BufferMut,
+    B: ?Sized + BufferMut,
     D: Destination,
     S: Source,
 {
@@ -1404,13 +1400,9 @@ where
 /// # Standard section(s)
 ///
 /// 3.10
-pub fn send_receive_replace_into<B: ?Sized, D, S>(
-    buf: &mut B,
-    destination: &D,
-    source: &S,
-) -> Status
+pub fn send_receive_replace_into<B, D, S>(buf: &mut B, destination: &D, source: &S) -> Status
 where
-    B: BufferMut,
+    B: ?Sized + BufferMut,
     D: Destination,
     S: Source,
 {

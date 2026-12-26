@@ -11,6 +11,7 @@ use rsmpi::traits::Equivalence;
 fn derive_custom_path() {
     #[derive(Equivalence)]
     #[mpi(crate = "::rsmpi")]
+    #[allow(dead_code)] // compile-only derive test; the type is never used
     struct Particle {
         position: [f64; 3],
     }

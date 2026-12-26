@@ -150,7 +150,9 @@ impl Universe {
     }
 
     fn free_attribute_keys(&mut self) {
-        let mut comm_attrs = crate::attribute::COMM_ATTRS.write().unwrap();
+        let mut comm_attrs = crate::attribute::COMM_ATTRS
+            .write()
+            .expect("COMM_ATTRS lock poisoned");
         for (_, v) in comm_attrs.drain() {
             let mut k = v.as_raw();
             unsafe { ffi::MPI_Comm_free_keyval(&mut k) };
